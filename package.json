@@ -1,0 +1,654 @@
+{
+  "name": "werkplek",
+  "displayName": "Werkplek",
+  "description": "Sessies van Claude Code en terminals op werkbladen",
+  "publisher": "samyfarahat",
+  "version": "0.2.1",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.100.0",
+    "@vscode/test-cli": "^0.0.10",
+    "@vscode/test-electron": "^2.4.1",
+    "playwright": "^1.59.1",
+    "typescript": "^5.6.0"
+  },
+  "main": "./out/src/editor/extension.js",
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test \"out/test/core/*.test.js\"",
+    "test:sidebar": "node test/sidebar/sidebar.spec.mjs && node test/sidebar/bar.spec.mjs",
+    "test:editor": "tsc -p . && vscode-test",
+    "package": "vsce package --no-dependencies",
+    "vscode:prepublish": "npm run build",
+    "test:pty": "tsc -p . && ELECTRON_RUN_AS_NODE=1 \"/Applications/Visual Studio Code.app/Contents/MacOS/Code\" test/pty/views.real.cjs",
+    "test:board": "ELECTRON_RUN_AS_NODE=1 \"/Applications/Visual Studio Code.app/Contents/MacOS/Code\" test/board/prepare-vendor.cjs && node test/board/board.spec.mjs"
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri",
+    "onWebviewPanel:werkplek.board"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "werkplek.open",
+        "title": "Werkplek openen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.refresh",
+        "title": "Werkplek: Verversen"
+      },
+      {
+        "command": "werkplek.startTask",
+        "title": "Sessie starten",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.addSession",
+        "title": "Sessie erbij",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.newGroup",
+        "title": "Nieuwe losse sessie",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.rename",
+        "title": "Naam wijzigen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.linkTodo",
+        "title": "Aan een taak hangen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.finishTask",
+        "title": "Afronden (todo afvinken, sessies sluiten)",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.markDone",
+        "title": "Klaar melden",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.unmarkDone",
+        "title": "Niet klaar",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.stopSession",
+        "title": "Sessie stoppen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.closeGroup",
+        "title": "Taak sluiten",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.closeActiveSession",
+        "title": "Deze sessie sluiten",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.addSessionHere",
+        "title": "Sessie erbij in deze taak",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.reopenClosed",
+        "title": "Gesloten taak heropenen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.attachExisting",
+        "title": "Bestaande sessie koppelen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.quit",
+        "title": "Afsluiten",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.setup",
+        "title": "Editor inrichten als werkplek",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.undoSetup",
+        "title": "Inrichting terugdraaien",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.startTaskWith",
+        "title": "Sessie starten met…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.addSessionWith",
+        "title": "Sessie erbij met…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.toggleView",
+        "title": "Werkbladen bovenaan tonen of verbergen",
+        "category": "Werkplek",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "werkplek.pickTask",
+        "title": "Taak zonder groep starten",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.newSheet",
+        "title": "Nieuw werkblad",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.renameSheet",
+        "title": "Werkblad hernoemen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.splitSheet",
+        "title": "Werkblad los zetten (eigen scherm)",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.removeSheet",
+        "title": "Leeg werkblad verwijderen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.closeSheet",
+        "title": "Werkblad sluiten",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.moveToSheet",
+        "title": "Verplaats naar werkblad…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.noop",
+        "title": "(toets voor de terminal)",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "title": "Werkblad met nummer openen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.toggleSide",
+        "title": "Zijbalk tonen of verbergen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.openSecondWindow",
+        "title": "2e venster openen",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.openInNewWindow",
+        "title": "Openen in nieuw venster",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.toMainWindow",
+        "title": "Naar het hoofdvenster",
+        "category": "Werkplek"
+      }
+    ],
+    "configuration": {
+      "title": "Werkplek",
+      "properties": {
+        "werkplek.sound": {
+          "type": "boolean",
+          "default": true,
+          "description": "Een kort geluidje als je een taak of todo afrondt."
+        },
+        "werkplek.starters": {
+          "type": "array",
+          "default": [],
+          "description": "Eigen starters voor sessies. Leeg = Claude, Codex en Shell op een Mac; Claude en PowerShell op Windows.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "kind",
+              "start"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "shell"
+                ]
+              },
+              "start": {
+                "type": "string"
+              },
+              "resume": {
+                "type": "string",
+                "description": "Hervatcommando; {id} wordt het gesprek."
+              }
+            }
+          }
+        },
+        "werkplek.defaultStarter": {
+          "type": "string",
+          "default": "",
+          "description": "Waarmee het plusje een sessie start, zonder te vragen. Leeg = de eerste starter (Claude). Andere starters kies je met rechtsklik, 'Sessie erbij met…'."
+        },
+        "werkplek.sheetBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Toon de werkbladen ook als tabs bovenaan het werkvlak. De zijbalk met het overzicht is er altijd."
+        }
+      }
+    },
+    "menus": {
+      "webview/context": [
+        {
+          "command": "werkplek.moveToSheet",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "1_open@1"
+        },
+        {
+          "command": "werkplek.addSession",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "1_open@2"
+        },
+        {
+          "command": "werkplek.addSessionWith",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "1_open@2"
+        },
+        {
+          "command": "werkplek.attachExisting",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "1_open@3"
+        },
+        {
+          "command": "werkplek.finishTask",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "2_state@0"
+        },
+        {
+          "command": "werkplek.markDone",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group' && status != 'done'",
+          "group": "2_state@1"
+        },
+        {
+          "command": "werkplek.unmarkDone",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group' && status == 'done'",
+          "group": "2_state@1"
+        },
+        {
+          "command": "werkplek.rename",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "3_edit@1"
+        },
+        {
+          "command": "werkplek.linkTodo",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group' && werkplek.todos",
+          "group": "3_edit@2"
+        },
+        {
+          "command": "werkplek.closeGroup",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group'",
+          "group": "9_close@1"
+        },
+        {
+          "command": "werkplek.rename",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'session'",
+          "group": "3_edit@1"
+        },
+        {
+          "command": "werkplek.stopSession",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'session'",
+          "group": "9_close@1"
+        },
+        {
+          "command": "werkplek.startTask",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'task'",
+          "group": "1_open@1"
+        },
+        {
+          "command": "werkplek.startTaskWith",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'task'",
+          "group": "1_open@2"
+        },
+        {
+          "command": "werkplek.openInNewWindow",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet' && win != '2'",
+          "group": "0_window@1"
+        },
+        {
+          "command": "werkplek.toMainWindow",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet' && win == '2'",
+          "group": "0_window@1"
+        },
+        {
+          "command": "werkplek.renameSheet",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet'",
+          "group": "1_sheet@1"
+        },
+        {
+          "command": "werkplek.splitSheet",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet' && joined",
+          "group": "1_sheet@2"
+        },
+        {
+          "command": "werkplek.closeSheet",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet'",
+          "group": "9_close@1"
+        },
+        {
+          "command": "werkplek.addSessionWith",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'plus'",
+          "group": "1_open@1"
+        },
+        {
+          "command": "werkplek.attachExisting",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'plus'",
+          "group": "1_open@2"
+        },
+        {
+          "command": "werkplek.moveToSheet",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'session'",
+          "group": "1_open@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "werkplek.startTask",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.stopSession",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.startTaskWith",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.noop",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.showSheetNr",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.linkTodo",
+          "when": "werkplek.todos"
+        },
+        {
+          "command": "werkplek.pickTask",
+          "when": "werkplek.todos"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "werkplek.quit",
+        "key": "ctrl+q",
+        "mac": "cmd+q",
+        "when": "werkplek.active"
+      },
+      {
+        "command": "werkplek.closeActiveSession",
+        "key": "ctrl+shift+w",
+        "mac": "cmd+w",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.addSessionHere",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+t",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+r",
+        "mac": "ctrl+r",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+w",
+        "mac": "ctrl+w",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+q",
+        "mac": "ctrl+q",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+g",
+        "mac": "ctrl+g",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+e",
+        "mac": "ctrl+e",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+p",
+        "mac": "ctrl+p",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+n",
+        "mac": "ctrl+n",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+k",
+        "mac": "ctrl+k",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+j",
+        "mac": "ctrl+j",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+b",
+        "mac": "ctrl+b",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+f",
+        "mac": "ctrl+f",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+u",
+        "mac": "ctrl+u",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+o",
+        "mac": "ctrl+o",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+t",
+        "mac": "ctrl+t",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+tab",
+        "mac": "ctrl+tab",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+shift+tab",
+        "mac": "ctrl+shift+tab",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+`",
+        "mac": "ctrl+`",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+shift+`",
+        "mac": "ctrl+shift+`",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+-",
+        "mac": "ctrl+-",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+shift+-",
+        "mac": "ctrl+shift+-",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "ctrl+shift+c",
+        "mac": "ctrl+shift+c",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.noop",
+        "key": "cmd+w",
+        "mac": "cmd+w",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inputFocus && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+1",
+        "mac": "cmd+1",
+        "args": {
+          "nr": 1
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+2",
+        "mac": "cmd+2",
+        "args": {
+          "nr": 2
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+3",
+        "mac": "cmd+3",
+        "args": {
+          "nr": 3
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+4",
+        "mac": "cmd+4",
+        "args": {
+          "nr": 4
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+5",
+        "mac": "cmd+5",
+        "args": {
+          "nr": 5
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+6",
+        "mac": "cmd+6",
+        "args": {
+          "nr": 6
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+7",
+        "mac": "cmd+7",
+        "args": {
+          "nr": 7
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+8",
+        "mac": "cmd+8",
+        "args": {
+          "nr": 8
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.showSheetNr",
+        "key": "ctrl+9",
+        "mac": "cmd+9",
+        "args": {
+          "nr": 9
+        },
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.toggleSide",
+        "key": "ctrl+shift+e",
+        "mac": "cmd+e",
+        "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      }
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Samy-F/werkplek"
+  },
+  "license": "UNLICENSED"
+}

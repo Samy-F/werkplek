@@ -1,0 +1,212 @@
+{
+  "type": "state",
+  "activeSheet": "w_kaart",
+  "activeKey": "s3",
+  "notice": null,
+  "barOn": true,
+  "widths": {},
+  "front": {},
+  "font": {
+    "family": "Menlo, monospace",
+    "size": 13,
+    "lineHeight": 1.2
+  },
+  "sheets": [
+    {
+      "id": "w_kaart",
+      "name": "Stempelkaart",
+      "colorHex": "#8f84d8",
+      "waiting": true,
+      "rows": [
+        {
+          "type": "group",
+          "id": "g_preview",
+          "title": "Stempelkaart-preview samenvoegen",
+          "status": "running",
+          "colorHex": "#8f84d8",
+          "sessions": [
+            {
+              "key": "s1",
+              "name": "Stempelkaart-preview samenvoegen",
+              "starter": "Claude 2",
+              "status": "running"
+            },
+            {
+              "key": "s2",
+              "name": "QR-check",
+              "starter": "Codex",
+              "status": "waiting"
+            }
+          ]
+        },
+        {
+          "type": "group",
+          "id": "g_zon",
+          "title": "Stempelkaart Bakkerij Zon",
+          "status": "waiting",
+          "colorHex": "#8f84d8",
+          "sessions": [
+            {
+              "key": "s3",
+              "name": "Stempelkaart Bakkerij Zon",
+              "starter": "Claude 2",
+              "status": "waiting"
+            }
+          ]
+        },
+        {
+          "type": "group",
+          "id": "g_groter",
+          "title": "Kaartontwerp groter",
+          "status": "running",
+          "colorHex": "#8f84d8",
+          "sessions": [
+            {
+              "key": "s6",
+              "name": "Kaartontwerp groter",
+              "starter": "Claude 2",
+              "status": "running"
+            }
+          ]
+        }
+      ],
+      "screen": null
+    },
+    {
+      "id": "w_leads",
+      "name": "Leads",
+      "colorHex": "#6fb3c2",
+      "waiting": false,
+      "rows": [
+        {
+          "type": "group",
+          "id": "g_funnel",
+          "title": "Social leads-funnel",
+          "status": "running",
+          "colorHex": "#6fb3c2",
+          "sessions": [
+            {
+              "key": "s4",
+              "name": "Social leads-funnel",
+              "starter": "Claude 2",
+              "status": "running"
+            }
+          ]
+        }
+      ],
+      "screen": null
+    },
+    {
+      "id": "w_school",
+      "name": "School",
+      "colorHex": "#cf9a6b",
+      "waiting": true,
+      "rows": [
+        {
+          "type": "group",
+          "id": "g_rd",
+          "title": "R&D-rapport schrijven",
+          "status": "waiting",
+          "colorHex": "#cf9a6b",
+          "sessions": [
+            {
+              "key": "s5",
+              "name": "Nieuwe sessie",
+              "starter": "Claude 2",
+              "status": "waiting"
+            }
+          ]
+        }
+      ],
+      "screen": null
+    },
+    {
+      "id": "w_werkplek",
+      "name": "Werkplek",
+      "colorHex": "#cf8aa6",
+      "waiting": true,
+      "rows": [
+        {
+          "type": "group",
+          "id": "g_bouw",
+          "title": "Werkplek bouwen",
+          "status": "running",
+          "colorHex": "#cf8aa6",
+          "sessions": [
+            {
+              "key": "s7",
+              "name": "Werkplek bouwen",
+              "starter": "Claude 2",
+              "status": "running"
+            }
+          ]
+        },
+        {
+          "type": "group",
+          "id": "g_cursor",
+          "title": "Cursor-sessies terughalen",
+          "status": "waiting",
+          "colorHex": "#cf8aa6",
+          "sessions": [
+            {
+              "key": "s8",
+              "name": "Cursor-sessies terughalen",
+              "starter": "Claude 2",
+              "status": "waiting"
+            }
+          ]
+        }
+      ],
+      "screen": null
+    }
+  ],
+  "fresh": [
+    {
+      "type": "task",
+      "id": "t3",
+      "title": "Onderzoeksvoorstel nakijken",
+      "status": "new",
+      "colorHex": null,
+      "sessions": []
+    },
+    {
+      "type": "task",
+      "id": "t4",
+      "title": "Offerte Pizzeria Roma sturen",
+      "status": "new",
+      "colorHex": null,
+      "sessions": []
+    }
+  ],
+  "todos": [
+    {
+      "id": "t_zon",
+      "title": "Stempelkaart Bakkerij Zon",
+      "groupId": "g_zon",
+      "status": "waiting",
+      "colorHex": "#8f84d8"
+    },
+    {
+      "id": "t_rd",
+      "title": "R&D-rapport schrijven",
+      "groupId": "g_rd",
+      "status": "waiting",
+      "colorHex": "#cf9a6b"
+    },
+    {
+      "id": "t3",
+      "title": "Onderzoeksvoorstel nakijken",
+      "groupId": null,
+      "status": "new",
+      "colorHex": null
+    },
+    {
+      "id": "t4",
+      "title": "Offerte Pizzeria Roma sturen",
+      "groupId": null,
+      "status": "new",
+      "colorHex": null
+    }
+  ],
+  "timers": []
+}

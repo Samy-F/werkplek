@@ -1,0 +1,9 @@
+{
+  "tasks": [
+    { "id": "t2", "title": "Pizzeria webwinkel testen" },
+    { "id": "t1", "title": "Flyer IJssalon afronden" },
+    { "id": "t3", "title": "Onderzoeksvoorstel nakijken" },
+    { "id": "t4", "title": "Offerte Pizzeria Roma sturen" }
+  ],
+  "tickedOffToday": ["t5"]
+}

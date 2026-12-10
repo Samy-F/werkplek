@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Werkplek (testopstelling)</title>
+<link rel="stylesheet" href=".vendor/xterm.css">
+<link rel="stylesheet" href="../../media/board.css">
+<script>
+  // Stands in for the editor: records what the page sends, and answers an attach with some terminal output.
+  window.__posted = [];
+  window.__screens = {};
+  window.__views = {};      // session key -> id of its last view (kept when __posted is cleared)
+  const reply = m => setTimeout(() => window.postMessage(m, '*'), 5);
+  window.acquireVsCodeApi = () => ({
+    postMessage: m => {
+      window.__posted.push(m);
+      if (m.type === 'attach') window.__views[m.key] = m.viewId;
+      if (m.type === 'attach') reply({ type: 'data', viewId: m.viewId, data: window.__screens[m.key] || ('\x1b[2m' + m.key + ' ' + m.cols + 'x' + m.rows + '\x1b[0m\r\n> ') });
+    },
+    getState: () => window.__state, setState: s => { window.__state = s; },
+  });
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script src=".vendor/xterm.js"></script>
+<script src=".vendor/addon-unicode11.js"></script>
+<script src=".vendor/addon-webgl.js"></script>
+<script src="../../media/board.js"></script>
+</body>
+</html>

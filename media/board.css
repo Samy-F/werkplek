@@ -1,0 +1,296 @@
+/* Werkplek: het hele werkvlak op één pagina (schets v8, zonder blokjes en zonder ronde hoeken).
+   Links alle werkbladen met hun taken, rechts de werkbladen naast elkaar op een strook: per werkblad
+   zijn taken als kolommen, de sessies van een taak als tabs in die kolom.
+   Kleur zit in de streep van een werkblad, in de statusiconen en als heel lichte tint over het werkblad zelf. */
+:root {
+  --top: #15171b;
+  --pane: #191b20;
+  --side: #1e2127;
+  --line: #2a2d35;
+  --open: #272b33;
+  --lift: #343945;
+  --ink: #c9ccd3;
+  --strong: #ffffff;
+  --soft: #8b909b;
+  --faint: #6d727d;
+  --ring: #6fb3c2;
+  --you: #e8c06a;
+  --done: #5cb88a;
+  --side-w: 300px;
+  --ui: var(--vscode-font-family, -apple-system, "SF Pro Text", sans-serif);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; background: var(--pane); overflow: hidden; }
+body { color: var(--ink); font: 15px/1.4 var(--ui); }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-align: left; cursor: pointer; border-radius: 0; }
+button:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
+
+#app { display: flex; height: 100vh; width: 100vw; }
+
+/* ---------- zijbalk ---------- */
+.side { width: var(--side-w); flex-shrink: 0; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; position: relative; min-width: 200px; max-width: 520px; }
+.side .scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 0 6px; }
+.side .resize { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 3; }
+.side .resize:hover, .side .resize.on { background: var(--line); }
+
+/* Zoeken: een veld onder de tabs; zolang er iets in staat, staan de gevonden sessies in de plaats van de werkbladen. */
+.side .find { padding: 8px 8px 2px; flex-shrink: 0; }
+.side .finder { width: 100%; height: 32px; padding: 0 10px; font: 14px var(--ui); color: var(--strong); background: var(--pane); border: 1px solid var(--line); border-radius: 0; outline: none; }
+.side .finder::placeholder { color: var(--faint); }
+.side .finder:focus { border-color: var(--ring); }
+.side .finder::-webkit-search-cancel-button { filter: invert(0.6); cursor: pointer; }
+.hits h3 { margin: 0; padding: 6px 8px 4px 11px; font-size: 13px; font-weight: 600; color: var(--soft); display: flex; gap: 8px; }
+.hits h3 .count { font-weight: 400; color: var(--faint); }
+.hit { display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; padding: 6px 8px 6px 9px; border-left: 3px solid color-mix(in srgb, var(--c) 55%, transparent); }
+.hit.sel { background: var(--lift); border-left-color: var(--c); }
+.hit .hline { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 14.5px; color: var(--ink); }
+.hit.sel .hline { color: var(--strong); }
+.hit .sname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hit .sname b { color: var(--strong); font-weight: 700; }
+.hit .hsub { padding-left: 24px; font-size: 12.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hit.gone .hline { color: var(--soft); }
+.hits .more { display: block; margin: 8px 11px 0; padding: 5px 8px; font-size: 13px; color: var(--soft); border: 1px dashed var(--line); }
+.hits .more:hover { color: var(--strong); background: var(--open); }
+
+/* Een werkblad: een rechthoek met een streep in zijn kleur. Het open werkblad krijgt een vlak. */
+.sec { border-left: 3px solid var(--c, var(--faint)); margin: 0 0 6px; padding: 2px 0 6px; }
+.sec:not(.on) { border-left-color: color-mix(in srgb, var(--c, var(--faint)) 45%, transparent); }
+.sec.on { background: color-mix(in srgb, var(--c, var(--open)) 7%, var(--open)); }
+.sec.drop, .rowwrap.drop, .side .foot button.drop, .bar .tab.drop, .bar .act.drop { outline: 1.5px dashed var(--ring); outline-offset: -2px; }
+.shead { display: flex; align-items: center; gap: 8px; padding: 6px 8px 5px 11px; font-size: 13px; font-weight: 600; color: var(--soft); min-width: 0; }
+.sec.on .shead { color: var(--strong); }
+.shead .name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.shead .count { flex-shrink: 0; font-weight: 400; color: var(--faint); }
+.shead .you[hidden], .bar .tab .you[hidden] { display: none; }
+.shead .you { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--you); }
+.shead .grow { flex: 1; }
+.mini { flex-shrink: 0; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); font-size: 17px; line-height: 1; opacity: 0; }
+.mini:hover { color: var(--strong); background: var(--lift); }
+.shead:hover .mini, .shead:focus-within .mini, .rowwrap:hover .mini, .rowwrap:focus-within .mini { opacity: 1; }
+
+.rowwrap { display: flex; align-items: center; min-width: 0; padding-right: 6px; }
+.rowwrap[draggable="true"] { cursor: grab; }
+.rowwrap.lifted, .sec.lifted, .bar .tab.lifted { opacity: 0.35; }
+.shead[draggable="true"], .bar .tab[draggable="true"] { cursor: grab; }
+.row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 6px 6px 6px 0; font-size: 15px; }
+/* Het rondje voor een taak: een druk erop rondt de taak af. Tien seconden lang staat er een "ongedaan maken" voor in de plaats. */
+.round { flex-shrink: 0; width: 36px; align-self: stretch; display: inline-flex; align-items: center; justify-content: center; padding-left: 3px; }
+button.round:hover .ic { color: var(--done) !important; }
+button.round:hover .ic:not(.done)::before { border-radius: 50%; border: 2px solid var(--done); background: none; width: 12px; height: 12px; animation: none; opacity: 1; }
+.round.undo { color: var(--you); font-size: 16px; line-height: 1; font-weight: 700; }
+.round.undo:hover { color: var(--strong); background: var(--lift); }
+.rowwrap.finishing { position: relative; }
+.rowwrap.finishing .row .title { color: var(--soft); text-decoration: line-through; }
+.rowwrap.finishing::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--you); transform-origin: left; animation: wp-undo 10s linear forwards; animation-delay: calc(-1 * var(--left, 0ms)); pointer-events: none; }
+@keyframes wp-undo { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec.on .row { color: #f0f1f3; }
+.rowwrap.cur { background: var(--lift); }
+.rowwrap.cur .row .title { font-weight: 600; color: var(--strong); }
+.rowwrap.dim .row { color: var(--soft); }
+.sess { display: flex; align-items: center; gap: 10px; width: 100%; padding: 4px 8px 4px 36px; font-size: 13.5px; color: var(--soft); min-width: 0; }
+.sess .sname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess.cur { background: var(--lift); color: var(--strong); }
+.sess[draggable="true"] { cursor: grab; }
+.fresh { padding: 6px 0 4px 3px; }
+.fresh h3 { margin: 0; padding: 4px 8px 4px 11px; font-size: 13px; font-weight: 600; color: var(--soft); display: flex; gap: 8px; }
+.fresh h3 .count { font-weight: 400; color: var(--faint); }
+.fresh .row { color: var(--soft); }
+.side .notice { margin: 8px 12px 0; color: var(--faint); font-size: 13px; }
+.side .foot { display: flex; gap: 2px; padding: 8px 6px 10px; border-top: 1px solid var(--line); }
+.side .foot button { padding: 6px 10px; color: var(--soft); font-size: 14px; }
+.side .foot button:hover { color: var(--strong); background: var(--open); }
+
+/* ---------- statusiconen ---------- */
+.ic { width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); }
+.ic.run::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: wp-spin 1.1s linear infinite; }
+.ic.wait::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.ic.idle::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: currentColor; opacity: .5; }
+.ic.stopped::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; }
+.ic.new::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #4a4f5a; }
+.ic.done::before { content: "✓"; font-size: 14px; font-weight: 700; line-height: 1; color: var(--done); }
+@keyframes wp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ic.run::before { animation: none; } }
+
+/* ---------- rechts ---------- */
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+/* De werkbladen bovenaan: rechthoekige tabs met een streep in hun kleur. */
+.bar { display: flex; align-items: stretch; gap: 2px; padding: 6px 8px 0; background: var(--top); flex-shrink: 0; min-width: 0; overflow: hidden; }
+.bar .tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.bar .tabs.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+.bar .tabs::-webkit-scrollbar { display: none; }
+.bar .tab { display: flex; align-items: center; gap: 9px; padding: 8px 16px 9px; color: var(--soft); border-top: 3px solid transparent; white-space: nowrap; flex-shrink: 0; font-size: 15px; }
+.bar .tab small { font-size: 12px; color: var(--faint); }
+.bar .tab { position: relative; cursor: pointer; }
+.bar .tab:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
+/* Het kruisje van een werkblad: op de plek van het aantal (en de stip) zodra je over de tab gaat, zodat geen tab van breedte verandert. */
+.bar .tab .tx { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); font-size: 17px; line-height: 1; opacity: 0; pointer-events: none; cursor: pointer; }
+.bar .tab .tx:hover { color: var(--strong); background: var(--lift); }
+.bar .tab:hover .tx, .bar .tab .tx:focus-visible { opacity: 1; pointer-events: auto; }
+.bar .tab:hover small, .bar .tab:hover .you, .bar .tab:focus-within small, .bar .tab:focus-within .you { visibility: hidden; }
+.bar .tab .you { width: 7px; height: 7px; border-radius: 50%; background: var(--you); }
+.bar .tab:hover { color: var(--ink); }
+.bar .tab.on { background: color-mix(in srgb, var(--c, var(--pane)) 6%, var(--pane)); color: var(--strong); font-weight: 600; border-top-color: var(--c); }
+.bar .tab.near { color: var(--ink); border-top-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c, var(--pane)) 4%, var(--pane)); }
+/* Werkbladen die een scherm delen staan in één kader. */
+.bar .pair { display: flex; flex-shrink: 0; box-shadow: inset 0 -2px 0 var(--lift), inset 1px 0 0 var(--lift), inset -1px 0 0 var(--lift); }
+/* Rechts van het laatste werkblad: een nieuw werkblad. */
+.bar .plus { flex-shrink: 0; align-self: center; width: 32px; height: 32px; margin: 0 0 4px 2px; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); font-size: 18px; line-height: 1; }
+.bar .plus:hover { color: var(--strong); background: var(--open); }
+.bar .plus.drop { outline: 1.5px dashed var(--ring); outline-offset: -2px; }
+.bar .acts { margin-left: auto; display: flex; align-items: center; gap: 2px; padding: 0 2px 4px 12px; flex-shrink: 0; }
+.bar .act { padding: 5px 10px; font-size: 13.5px; color: var(--soft); white-space: nowrap; }
+.bar .act:hover { color: var(--strong); background: var(--open); }
+
+/* De strook: elk werkblad zo breed als het venster, zijwaarts te vegen. */
+.strip { flex: 1; min-height: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.strip::-webkit-scrollbar { display: none; }
+/* Een werkblad is heel licht getint in zijn kleur (het blijft donker): zo zie je op welk blad je zit. De taak met het toetsenbord heeft een iets sterkere kop. */
+.sheet { --pane-t: color-mix(in srgb, var(--c, var(--pane)) 6%, var(--pane)); --top-t: color-mix(in srgb, var(--c, var(--top)) 9%, var(--top)); --top-cur: color-mix(in srgb, var(--c, var(--top)) 20%, var(--top)); background: var(--pane-t); }
+/* Een scherm is zo breed als het venster. Meestal staat er één werkblad op; samengevoegde werkbladen delen er een, naast elkaar, elk in zijn eigen kleur. */
+.screen { flex: 0 0 100%; min-width: 0; height: 100%; display: flex; scroll-snap-align: start; scroll-snap-stop: always; border-right: 1px solid var(--line); }
+.sheet { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; position: relative; }
+.cols { flex: 1; min-height: 0; display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.screen.multi .sheet { --pane-t: color-mix(in srgb, var(--c, var(--pane)) 10%, var(--pane)); --top-t: color-mix(in srgb, var(--c, var(--top)) 14%, var(--top)); --top-cur: color-mix(in srgb, var(--c, var(--top)) 26%, var(--top)); }
+.slabel { display: flex; align-items: center; gap: 8px; height: 26px; flex-shrink: 0; padding: 0 6px 0 12px; font-size: 12.5px; font-weight: 600; color: var(--strong); background: color-mix(in srgb, var(--c) 22%, var(--top)); border-top: 2px solid var(--c); cursor: grab; min-width: 0; }
+.slabel .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slabel .grow { flex: 1; }
+.slabel .loose { flex-shrink: 0; padding: 2px 8px; font-size: 12px; font-weight: 400; color: var(--soft); opacity: 0; }
+.slabel:hover .loose, .slabel .loose:focus-visible { opacity: 1; }
+.slabel .loose:hover { color: var(--strong); background: var(--lift); }
+.sheet.lifted { opacity: .35; }
+.sheet.dropend::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 8px; background: color-mix(in srgb, var(--ring) 55%, transparent); pointer-events: none; }
+
+.col { flex: 1 1 0; min-width: 160px; display: flex; flex-direction: column; position: relative; }
+.sgutter { flex: 0 0 2px; position: relative; z-index: 3; background: var(--c); }
+.sgutter::after { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; }
+.sgutter:hover::after, .sgutter.on::after { background: color-mix(in srgb, var(--ring) 55%, transparent); }
+.gutter { flex: 0 0 1px; background: var(--line); position: relative; }
+.gutter::after { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 7px; cursor: col-resize; z-index: 2; }
+.gutter:hover, .gutter.on { background: var(--ring); }
+
+/* De kop van een kolom: de sessies van de taak als rechthoekige tabs. */
+.colhead { display: flex; align-items: stretch; height: 42px; border-bottom: 1px solid var(--line); flex-shrink: 0; min-width: 0; background: var(--top-t, var(--top)); }
+.col.cur .colhead { background: var(--top-cur, var(--top)); }
+.colhead .tabs { display: flex; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; }
+.colhead .tabs::-webkit-scrollbar { display: none; }
+.stab { display: flex; align-items: center; gap: 9px; padding: 0 12px; min-width: 48px; max-width: 100%; flex: 0 1 auto; color: var(--soft); font-size: 14px; white-space: nowrap; border-right: 1px solid var(--line); border-top: 2px solid transparent; cursor: pointer; }
+.stab .sname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.stab:hover { color: var(--ink); }
+.stab.on { background: var(--pane-t, var(--pane)); color: var(--strong); border-top-color: var(--c); }
+.stab.lifted { opacity: .35; }
+/* Het kruisje van een sessie: altijd op de tab vooraan, op de andere tabs als je eroverheen gaat (dan ligt het over het eind van de naam). */
+.stab { position: relative; }
+.stab.on { padding-right: 32px; min-width: 70px; }
+.stab .sx { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); background: var(--top-t, var(--top)); font-size: 17px; line-height: 1; opacity: 0; pointer-events: none; }
+.col.cur .stab .sx { background: var(--top-cur, var(--top)); }
+.stab.on .sx, .col.cur .stab.on .sx { background: var(--pane-t, var(--pane)); }
+.stab:hover .sx, .stab.on .sx, .stab .sx:focus-visible { opacity: 1; pointer-events: auto; }
+.stab.tight:not(.on) .sx { display: none; }
+.stab .sx:hover { color: var(--strong); background: var(--open); }
+.colhead .tabs.mark { box-shadow: inset 0 -2px 0 var(--ring); }
+.stab.markl { box-shadow: inset 3px 0 0 var(--ring); }
+.stab.markr { box-shadow: inset -3px 0 0 var(--ring); }
+.colhead .tools { display: flex; align-items: center; flex-shrink: 0; padding: 0 4px; gap: 1px; }
+.colhead .tool { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); font-size: 18px; line-height: 1; }
+.colhead .tool:hover { color: var(--strong); background: var(--open); }
+.colhead .tool.x { width: 0; overflow: hidden; opacity: 0; }
+.col:hover .colhead .tool.x, .colhead .tool.x:focus-visible { width: 30px; opacity: 1; }
+.colhead .grip { width: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--faint); cursor: grab; flex-shrink: 0; font-size: 11px; letter-spacing: -2px; opacity: 0; }
+.col:hover .colhead .grip { opacity: 1; }
+
+.term { flex: 1; min-height: 0; position: relative; background: var(--pane-t, var(--pane)); padding: 8px 10px 4px 12px; overflow: hidden; }
+.term .xterm { height: 100%; }
+.term .xterm-viewport { background: transparent !important; scrollbar-width: thin; }
+.term .waiting { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); font-size: 14px; pointer-events: none; }
+.dropmark { position: absolute; top: 42px; bottom: 0; background: color-mix(in srgb, var(--ring) 22%, transparent); border: 1.5px dashed var(--ring); pointer-events: none; z-index: 4; }
+.dropmark.left { left: 0; width: 30%; }
+.dropmark.right { right: 0; width: 30%; }
+.dropmark.full { left: 0; right: 0; }
+.dropmark.half { top: 0; width: 50%; }
+
+/* Een leeg werkblad, of nog geen werkbladen. */
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--soft); padding: 24px; text-align: center; }
+.empty h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink); }
+.empty .big { padding: 10px 18px; background: var(--open); color: var(--strong); font-size: 15px; }
+.empty .big:hover { background: var(--lift); }
+.empty .list { display: flex; flex-direction: column; gap: 2px; min-width: 280px; max-width: 420px; }
+.empty .list button { display: flex; gap: 10px; align-items: center; padding: 7px 12px; color: var(--soft); }
+.empty .list button:hover { background: var(--open); color: var(--strong); }
+.empty small { color: var(--faint); font-size: 13px; }
+
+/* ---------- de twee tabs van de zijbalk (links bovenin) en de todo-tab ---------- */
+.sidetabs { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--top); }
+.sidetab { flex: 1; display: flex; align-items: baseline; justify-content: center; gap: 7px; padding: 9px 8px 8px; font-size: 13.5px; font-weight: 600; color: var(--soft); border-bottom: 2px solid transparent; }
+.sidetab small { font-size: 12px; font-weight: 400; color: var(--faint); }
+.sidetab:hover { color: var(--ink); }
+.sidetab.on { color: var(--strong); border-bottom-color: var(--ring); background: var(--side); }
+.newtodo { display: block; width: calc(100% - 20px); margin: 2px 10px 8px; padding: 7px 9px; font: inherit; font-size: 14px; color: var(--strong); background: var(--pane); border: 1px solid var(--line); border-radius: 0; outline: none; }
+.newtodo::placeholder { color: var(--faint); }
+.newtodo:focus { border-color: var(--ring); }
+.todos { padding-left: 3px; }
+.rowwrap.todo { display: flex; align-items: center; }
+.rowwrap.todo.timing { background: var(--open); }
+.clock { flex-shrink: 0; padding: 0 6px 0 4px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--you); }
+.clock.paused { color: var(--soft); }
+.clock.over { color: #e0796b; }
+.mini.keep { opacity: 1; font-size: 11px; }
+
+/* ---------- het icoon dat de zijbalk opent en sluit (Cmd+E) ---------- */
+.sidetoggle { flex-shrink: 0; align-self: center; width: 32px; height: 32px; margin: 0 6px 4px 0; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); }
+.sidetoggle:hover { color: var(--strong); background: var(--open); }
+.sidetoggle .panel { position: relative; width: 17px; height: 14px; border: 1.5px solid currentColor; border-radius: 2px; }
+.sidetoggle .panel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; border-right: 1.5px solid currentColor; }
+.sidetoggle.on .panel::before { background: currentColor; opacity: .55; }
+.sidetoggle.float { position: absolute; top: 6px; left: 6px; z-index: 5; margin: 0; background: var(--top); }
+.main { position: relative; }
+
+/* ---------------------------------------------------------------- the party when something is finished */
+canvas.confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 60; }
+.cheer {
+  position: fixed; top: 58px; left: 50%; z-index: 61; width: min(380px, calc(100vw - 32px)); display: flex; gap: 14px; align-items: flex-start;
+  padding: 16px 18px 15px 16px; transform: translateX(-50%); cursor: pointer; color: var(--strong);
+  background: linear-gradient(160deg, #2a2540 0%, #1e1d29 55%, #1b2228 100%);
+  border: 1px solid rgba(255, 209, 102, 0.45); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.4), 0 0 36px rgba(255, 209, 102, 0.16);
+  animation: cheer-in 520ms cubic-bezier(0.2, 1.5, 0.4, 1) both;
+}
+.cheer.out { animation: cheer-out 220ms ease-in both; }
+.cheer.still, .cheer.still * { animation: none !important; transition: none !important; }
+.cheer .badge {
+  flex: 0 0 46px; height: 46px; display: grid; place-items: center; font-size: 30px; line-height: 1; font-weight: 900; color: #1b1a22; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff3c4, #ffd166 45%, #f4a261); box-shadow: 0 0 0 4px rgba(255, 209, 102, 0.18), 0 0 22px rgba(255, 209, 102, 0.55);
+  animation: badge-pop 700ms cubic-bezier(0.2, 1.8, 0.4, 1) 80ms both;
+}
+.cheer .body { flex: 1; min-width: 0; }
+.cheer .shout { font-size: 21px; font-weight: 800; letter-spacing: -0.01em; line-height: 1.15; }
+.cheer .what { margin-top: 2px; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cheer .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cheer .chip { padding: 2px 8px; font-size: 12px; font-weight: 700; line-height: 18px; background: rgba(255, 255, 255, 0.08); }
+.cheer .chip.nr { color: #c9c3ff; background: rgba(143, 132, 216, 0.22); }
+.cheer .chip.combo { color: #1b1a22; background: linear-gradient(90deg, #ffd166, #ff8f5a); animation: combo-pulse 620ms ease-in-out 300ms 3; }
+.cheer .chip.xp { color: #ffd166; background: rgba(255, 209, 102, 0.14); animation: xp-float 900ms ease-out 200ms both; }
+.cheer .lvl { display: flex; justify-content: space-between; margin-top: 11px; font-size: 11.5px; color: var(--soft); }
+.cheer .lname { font-weight: 700; color: var(--strong); }
+.cheer .xpbar { height: 7px; margin-top: 4px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.cheer .xpbar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #8f84d8, #6fb3c2 50%, #ffd166); box-shadow: 0 0 10px rgba(255, 209, 102, 0.5); transition: width 650ms cubic-bezier(0.3, 0.9, 0.3, 1); }
+.cheer .xpbar i.reset { transition: none; }
+.cheer.levelup { border-color: #ffd166; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 60px rgba(255, 209, 102, 0.35); }
+.cheer.levelup .shout { background: linear-gradient(90deg, #fff3c4, #ffd166, #ff8fab, #ffd166); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shine 1.2s linear infinite; }
+.cheer.levelup .badge { animation: badge-pop 700ms cubic-bezier(0.2, 1.8, 0.4, 1) 80ms both, spin 1.6s ease-in-out 700ms; }
+@keyframes cheer-in { from { opacity: 0; transform: translateX(-50%) translateY(-14px) scale(0.7) rotate(-3deg); } to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1) rotate(0); } }
+@keyframes cheer-out { to { opacity: 0; transform: translateX(-50%) translateY(-10px) scale(0.92); } }
+@keyframes badge-pop { 0% { transform: scale(0) rotate(-40deg); } 70% { transform: scale(1.18) rotate(8deg); } 100% { transform: scale(1) rotate(0); } }
+@keyframes combo-pulse { 50% { transform: scale(1.14); box-shadow: 0 0 14px rgba(255, 143, 90, 0.7); } }
+@keyframes xp-float { 0% { opacity: 0; transform: translateY(8px) scale(0.8); } 60% { opacity: 1; transform: translateY(-3px) scale(1.08); } 100% { transform: translateY(0) scale(1); } }
+@keyframes shine { to { background-position: -200% 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* The link of a task to a todo: lit in the colour of its sheet when it hangs on one. */
+.colhead .tool.link svg { display: block; }
+.colhead .tool.link { width: 26px; opacity: 0.5; }
+.colhead .tool.link:hover, .colhead .tool.link:focus-visible { opacity: 1; }
+.colhead .tool.link.on { color: var(--c); opacity: 1; }
+
+/* The second window: the main window has a button to open it, the second one says which it is. */
+.bar .wintag { padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--strong); background: color-mix(in srgb, var(--ring) 30%, transparent); white-space: nowrap; }

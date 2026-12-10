@@ -1,0 +1,12 @@
+src/**
+test/**
+tools/**
+node_modules/**
+.vscode-test/**
+tsconfig.json
+*.vsix
+out/test/**
+.vscode-test.mjs
+demo.sh
+install.sh
+package-lock.json
