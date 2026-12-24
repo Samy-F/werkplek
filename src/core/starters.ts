@@ -21,23 +21,50 @@ const WIN_STARTERS: Starter[] = [
 
 export const DEFAULT_STARTERS: Starter[] = IS_WIN ? WIN_STARTERS : MAC_STARTERS;
 
+/** The setting werkplek.defaultStarter when it is left empty: the first starter. */
+export const FALLBACK_STARTER = '';
+
 /** The starter a plus uses without asking: the one the owner named, else the first. */
 export function defaultStarter(starters: Starter[], wanted: string): Starter {
   return starters.find(s => s.name === wanted) ?? starters[0];
 }
 
+/** The Claude accounts: every starter of kind claude (each with its own config dir). */
+export function accounts(starters: Starter[]): Starter[] { return starters.filter(s => s.kind === 'claude'); }
+
+/**
+ * The starter a new session gets without asking: the werkblad's account, else the project's, else the
+ * owner's default. A name that no longer exists is skipped.
+ */
+export function chooseStarter(starters: Starter[], wanted: { sheet?: string | null; project?: string | null; global: string }): { starter: Starter; from: 'sheet' | 'project' | 'global' } {
+  const find = (name?: string | null): Starter | undefined => (name ? starters.find(s => s.name === name) : undefined);
+  const sheet = find(wanted.sheet);
+  if (sheet) return { starter: sheet, from: 'sheet' };
+  const project = find(wanted.project);
+  if (project) return { starter: project, from: 'project' };
+  return { starter: defaultStarter(starters, wanted.global), from: 'global' };
+}
+
 /**
  * Single-quoted: nothing inside is expanded or executed. zsh on a Mac; PowerShell on Windows, where a quote
- * is doubled and a double quote becomes a typographic one (Windows PowerShell 5 mangles " in arguments of programs).
+ * is doubled (also the four typographic ones PowerShell reads as a quote) and a double quote becomes a
+ * typographic one (Windows PowerShell 5 mangles " in arguments of programs).
  */
 export function shellQuote(value: string, win = IS_WIN): string {
-  if (win) return `'${value.replace(/["\u201c\u201d]/g, '\u201d').replace(/['\u2018\u2019]/g, "''")}'`;
+  if (win) return `'${value.replace(/["\u201c\u201d]/g, '\u201d').replace(/['\u2018\u2019\u201a\u201b]/g, "''")}'`;
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The same text for every session, so each agent asks to trust it only once. */
-// On Windows Claude Code runs hooks in Git Bash: `bash` there, so the script needs no execute bit.
-const REPORT = IS_WIN ? 'bash "$WERKPLEK_DATA_DIR/bin/report.sh"' : '"$WERKPLEK_DATA_DIR/bin/report.sh"';
+/**
+ * What a hook runs to report its session's status. The same text for every session, so each agent asks to
+ * trust it only once. On a Mac the hook script, found through the session's own variable. On Windows the
+ * PowerShell twin of that script (report.ps1) by its full path: Claude Code runs hooks there in Git Bash or,
+ * without Git, in PowerShell, and this one line is right in both (no variable to expand, no bash needed).
+ */
+export function reportCommand(binDir: string, win = IS_WIN): string {
+  if (!win) return '"$WERKPLEK_DATA_DIR/bin/report.sh"';
+  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(binDir, 'report.ps1').replace(/\\/g, '/')}"`;
+}
 const CLAUDE_EVENTS: [string, 'running' | 'waiting'][] = [
   ['SessionStart', 'waiting'], ['UserPromptSubmit', 'running'], ['PostToolUse', 'running'],
   ['Stop', 'waiting'], ['StopFailure', 'waiting'], ['Notification', 'waiting'],
@@ -58,27 +85,35 @@ function writeIfChanged(file: string, content: string, mode?: number): void {
  * Puts the hook script and the Claude hooks file in <dataDir>/bin: a path that stays the same when
  * the extension updates, so sessions that are already running keep reporting.
  */
-export function installHooks(dataDir: string, resourcesDir: string): { script: string; claudeSettings: string; tmuxConfig: string; hostScript: string } {
+export function installHooks(dataDir: string, resourcesDir: string, win = IS_WIN): { script: string; claudeSettings: string; tmuxConfig: string; sleepScript: string; hostScript: string } {
   const bin = path.join(dataDir, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   const script = path.join(bin, 'report.sh');
   writeIfChanged(script, fs.readFileSync(path.join(resourcesDir, 'report.sh'), 'utf8'), 0o755);
   const claudeSettings = path.join(bin, 'claude-hooks.json');
   const hooks: Record<string, unknown> = {};
-  for (const [event, status] of CLAUDE_EVENTS) hooks[event] = [{ hooks: [{ type: 'command', command: `${REPORT} ${status}` }] }];
+  for (const [event, status] of CLAUDE_EVENTS) hooks[event] = [{ hooks: [{ type: 'command', command: `${reportCommand(bin, win)} ${status}` }] }];
+  // The same script for PowerShell: what the hooks run on Windows.
+  writeIfChanged(path.join(bin, 'report.ps1'), fs.readFileSync(path.join(resourcesDir, 'report.ps1'), 'utf8'));
   writeIfChanged(claudeSettings, JSON.stringify({ hooks }, null, 1) + '\n');
   const tmuxConfig = path.join(bin, 'tmux.conf');
   writeIfChanged(tmuxConfig, fs.readFileSync(path.join(resourcesDir, 'tmux.conf'), 'utf8'));
+  // The sleeper of a session that sleeps (core/sleep.ts): also on a path that survives an update of the extension.
+  const sleepScript = path.join(bin, 'sleep.sh');
+  writeIfChanged(sleepScript, fs.readFileSync(path.join(resourcesDir, 'sleep.sh'), 'utf8'), 0o755);
   // The session host (Windows): here too, so a host that runs keeps a script that does not move.
   const hostScript = path.join(bin, 'ptyhost.js');
   writeIfChanged(hostScript, fs.readFileSync(path.join(resourcesDir, 'ptyhost.js'), 'utf8'));
-  return { script, claudeSettings, tmuxConfig, hostScript };
+  return { script, claudeSettings, tmuxConfig, sleepScript, hostScript };
 }
 
 /** Codex takes hooks for one run as config overrides; ~/.codex/config.toml stays untouched. */
-function codexHookFlags(): string {
+function codexHookFlags(binDir: string): string {
+  // Windows: the PowerShell quoting above cannot carry this TOML (it needs plain double quotes). Codex is then
+  // followed through its own session files (core/codex.ts), as while its hooks are not trusted yet.
+  if (IS_WIN) return '';
   return CODEX_EVENTS.map(([event, status]) => {
-    const command = `${REPORT} ${status}`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const command = `${reportCommand(binDir)} ${status}`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     return `-c ${shellQuote(`hooks.${event}=[{hooks=[{type="command",command="${command}"}]}]`)}`;
   }).join(' ');
 }
@@ -106,7 +141,7 @@ export function startCommand(st: Starter, s: Session, hooks: { claudeSettings: s
     const id = safeId(s.agentId);
     return `${st.start}${id ? ` --session-id ${id}` : ''} --settings ${shellQuote(hooks.claudeSettings)}${contextFlag(context)}`;
   }
-  return `${st.start} ${codexHookFlags()}`;
+  return `${st.start} ${codexHookFlags(path.dirname(hooks.claudeSettings))}`;
 }
 
 /**
@@ -118,7 +153,7 @@ export function resumeCommand(st: Starter, s: Session, hooks: { claudeSettings: 
   const id = safeId(s.agentId);
   if (!id || !used || !st.resume.includes('{id}')) return startCommand(st, { ...s, agentId: id }, hooks, context);
   const base = st.resume.replace('{id}', id);
-  return st.kind === 'claude' ? `${base} --settings ${shellQuote(hooks.claudeSettings)}${contextFlag(context)}` : `${base} ${codexHookFlags()}`;
+  return st.kind === 'claude' ? `${base} --settings ${shellQuote(hooks.claudeSettings)}${contextFlag(context)}` : `${base} ${codexHookFlags(path.dirname(hooks.claudeSettings))}`;
 }
 
 /** What a session gets on top of the clean environment. Never a token. */

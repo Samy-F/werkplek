@@ -9,6 +9,9 @@ export interface CodexState { agentId: string; status: 'running' | 'waiting'; si
 export function codexSessionsDir(): string { return path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions'); }
 
 const TURN = new Set(['task_started', 'task_complete', 'turn_aborted']);
+/** Windows spells one folder in several ways (C: or c:, either slash). */
+const folderKey = (f: string): string => (process.platform === 'win32' ? f.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : f);
+const sameFolder = (a: string, b: string): boolean => folderKey(a) === folderKey(b);
 const pad = (n: number): string => String(n).padStart(2, '0');
 const dayDir = (root: string, d: Date): string => path.join(root, String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
 const list = (dir: string): string[] => { try { return fs.readdirSync(dir).sort(); } catch { return []; } };
@@ -82,7 +85,7 @@ export function codexState(o: { sessionsDir: string; cwd: string; startedAt: Dat
     for (const name of list(dir)) {
       if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
       const m = meta(path.join(dir, name));
-      if (!m || m.cwd !== o.cwd || o.claimed.has(m.id)) continue;
+      if (!m || !sameFolder(m.cwd, o.cwd) || o.claimed.has(m.id)) continue;
       const at = Date.parse(m.at);
       if (Number.isNaN(at) || at < from) continue;
       found.push({ file: path.join(dir, name), m });

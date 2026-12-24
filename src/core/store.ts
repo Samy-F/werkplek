@@ -20,6 +20,8 @@ export function newId(prefix: 'g' | 's' | 'w'): string {
 
 /** Only this shape is ever turned into a file name: an id from a web address must not walk out of the data directory. */
 export const isGroupId = (id: unknown): id is string => typeof id === 'string' && /^g_[A-Za-z0-9_]+$/.test(id);
+/** A session key as the Werkplek makes them: only that is ever turned into a file name. */
+const isKey = (key: unknown): key is string => typeof key === 'string' && /^[A-Za-z0-9_-]+$/.test(key);
 export const isSheetId = (id: unknown): id is string => typeof id === 'string' && /^w_[A-Za-z0-9_]+$/.test(id);
 
 const STALE_LOCK_MS = 5000;
@@ -35,7 +37,25 @@ function writeJson(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(value, null, 1) + '\n');
-  fs.renameSync(tmp, file);
+  renameOver(tmp, file);
+}
+
+/**
+ * Puts a finished temp file in the place of `file`. On Windows that fails for a moment while another program
+ * (a virus scanner, another window) holds the old file open: tried again a few times. A temp file never stays behind.
+ */
+function renameOver(tmp: string, file: string): void {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, file); return; }
+    catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || i >= 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
+        try { fs.unlinkSync(tmp); } catch { /* gone */ }
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (i + 1));
+    }
+  }
 }
 
 const folderHash = (folder: string | null): string =>
@@ -137,8 +157,59 @@ export class Store {
   }
 
   clearReport(key: string): void {
-    try { fs.unlinkSync(path.join(this.dir, 'status', `${key}.json`)); } catch { /* none */ }
-    try { fs.unlinkSync(path.join(this.dir, 'status', `${key}.used`)); } catch { /* none */ }
+    for (const ext of ['json', 'used', 'sleep', 'woke', 'limit', 'switching', 'waiting']) {
+      try { fs.unlinkSync(path.join(this.dir, 'status', `${key}.${ext}`)); } catch { /* none */ }
+    }
+  }
+
+  /**
+   * The sessions that sleep right now: their agent stopped and resources/sleep.sh holds their place.
+   * <key>.sleep exists while one sleeps (the sleeper removes it when it wakes) and holds the command that wakes it.
+   */
+  asleep(): Set<string> {
+    try {
+      return new Set(fs.readdirSync(path.join(this.dir, 'status')).filter(f => f.endsWith('.sleep') && !f.startsWith('.')).map(f => f.slice(0, -'.sleep'.length)));
+    } catch { return new Set(); }
+  }
+
+  /** Where the sleeper of this session finds its command; null for a key that is no file name. */
+  sleepFile(key: string): string | null { return isKey(key) ? path.join(this.dir, 'status', `${key}.sleep`) : null; }
+
+  /**
+   * Marks a session asleep with the command that wakes it. `exclusive`: false when it already sleeps
+   * (another window was first), so a session is never put to sleep twice.
+   */
+  markAsleep(key: string, wake: string, exclusive: boolean): boolean {
+    const file = this.sleepFile(key);
+    if (!file) return false;
+    try { fs.writeFileSync(file, wake, { flag: exclusive ? 'wx' : 'w' }); return true; } catch { return false; }
+  }
+
+  clearAsleep(key: string): void {
+    const file = this.sleepFile(key);
+    if (file) try { fs.unlinkSync(file); } catch { /* none */ }
+  }
+
+  /**
+   * The owner typed in this session's terminal: it is not quiet, even while its agent waits (a message being
+   * written). On disk, so that every window knows; in layout/, which no window watches.
+   */
+  markTyped(key: string): void {
+    if (!isKey(key)) return;
+    const file = path.join(this.dir, 'layout', `typed-${key}`);
+    try { const now = new Date(); fs.utimesSync(file, now, now); } catch { try { fs.writeFileSync(file, ''); } catch { /* next key */ } }
+  }
+
+  /** When the owner last typed in this session (ms since 1970), or null. */
+  typedAt(key: string): number | null {
+    if (!isKey(key)) return null;
+    try { return fs.statSync(path.join(this.dir, 'layout', `typed-${key}`)).mtimeMs; } catch { return null; }
+  }
+
+  /** When this session last woke up (ms since 1970), or null. The sleeper touches <key>.woke as it wakes. */
+  wokeAt(key: string): number | null {
+    if (!isKey(key)) return null;
+    try { return fs.statSync(path.join(this.dir, 'status', `${key}.woke`)).mtimeMs; } catch { return null; }
   }
 
   private readLayout(file: string): Layout | null {
@@ -207,6 +278,103 @@ export class Store {
 
   setActiveSheet(folder: string | null, sheetId: string | null, win: Win = 'main'): void {
     writeJson(path.join(this.dir, 'layout', `active-${folderHash(folder)}${win === '2' ? '-2' : ''}.json`), { sheetId });
+  }
+
+  /** The starter (account) new sessions in this project (window folder) get when their sheet has none; null = the owner's default. */
+  projectAccount(folder: string | null): string | null {
+    const raw = readJson(path.join(this.dir, 'layout', `account-${folderHash(folder)}.json`)) as { account?: unknown } | undefined;
+    return raw && typeof raw.account === 'string' && raw.account ? raw.account : null;
+  }
+
+  setProjectAccount(folder: string | null, account: string | null): void {
+    writeJson(path.join(this.dir, 'layout', `account-${folderHash(folder)}.json`), { folder, account, backups: this.projectBackups(folder) });
+  }
+
+  /**
+   * The accounts the chats of this project go on with, in turn, when theirs hits its limit; empty = none (they
+   * wait). An older file has one `backup`.
+   */
+  projectBackups(folder: string | null): string[] {
+    const raw = readJson(path.join(this.dir, 'layout', `account-${folderHash(folder)}.json`)) as { backup?: unknown; backups?: unknown } | undefined;
+    if (Array.isArray(raw?.backups)) return raw.backups.filter((b): b is string => typeof b === 'string' && b !== '');
+    return typeof raw?.backup === 'string' && raw.backup ? [raw.backup] : [];
+  }
+
+  setProjectBackups(folder: string | null, backups: string[]): void {
+    writeJson(path.join(this.dir, 'layout', `account-${folderHash(folder)}.json`), { folder, account: this.projectAccount(folder), backups });
+  }
+
+  /** Accounts that are out (hit their limit), with when they can go on again; past ones are left out. For every window and project. */
+  accountsOut(now = Date.now()): Record<string, number> {
+    const raw = readJson(path.join(this.dir, 'layout', 'limits.json'));
+    const out: Record<string, number> = {};
+    if (raw && typeof raw === 'object') for (const [a, t] of Object.entries(raw as Record<string, unknown>)) if (typeof t === 'number' && t > now) out[a] = t;
+    return out;
+  }
+
+  markAccountOut(account: string, until: number): void {
+    writeJson(path.join(this.dir, 'layout', 'limits.json'), { ...this.accountsOut(), [account]: until });
+  }
+
+  /** Some session's hook saw a limit: cheap, so it can be asked on every change of the status folder. */
+  anyLimit(): boolean {
+    try { return fs.readdirSync(path.join(this.dir, 'status')).some(n => n.endsWith('.limit')); } catch { return false; }
+  }
+
+  /**
+   * Chats that wait for a free account (every account of their project is out): on disk, so that every window
+   * knows. Such a chat does not fall asleep (a sleeping chat is never looked at again), and after a reload
+   * the window that looks after it still knows it waits.
+   */
+  waitingForAccount(): Set<string> {
+    try {
+      return new Set(fs.readdirSync(path.join(this.dir, 'status')).filter(f => f.endsWith('.waiting') && !f.startsWith('.')).map(f => f.slice(0, -'.waiting'.length)));
+    } catch { return new Set(); }
+  }
+
+  setWaitingForAccount(key: string, waits: boolean): void {
+    if (!isKey(key)) return;
+    const file = path.join(this.dir, 'status', `${key}.waiting`);
+    try { if (waits) fs.writeFileSync(file, ''); else fs.rmSync(file, { force: true }); } catch { /* the next look sets it */ }
+  }
+
+  /** When the hook saw this session's account hit its limit (ms since 1970), or null: no mark. */
+  limitMarkedAt(key: string): number | null {
+    try { return fs.statSync(path.join(this.dir, 'status', `${key}.limit`)).mtimeMs; } catch { return null; }
+  }
+
+  /** Limit marks nobody took up (a project without a reserve, a window that was closed): after a day they say nothing. */
+  dropOldLimitMarks(olderThanMs = 24 * 60 * 60_000, now = Date.now()): void {
+    const dir = path.join(this.dir, 'status');
+    let names: string[] = [];
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      if (!n.endsWith('.limit')) continue;
+      try { if (now - fs.statSync(path.join(dir, n)).mtimeMs > olderThanMs) fs.rmSync(path.join(dir, n), { force: true }); } catch { /* gone already */ }
+    }
+  }
+
+  /** The hook saw this session's account hit its limit (report.sh writes <key>.limit). */
+  limitMarked(key: string): boolean { return fs.existsSync(path.join(this.dir, 'status', `${key}.limit`)); }
+
+  /**
+   * Takes on the switch of a session that hit its limit. Only one window gets it (a file made with wx);
+   * a claim older than five minutes was left behind by a window that went away.
+   */
+  claimLimit(key: string): boolean {
+    const file = path.join(this.dir, 'status', `${key}.switching`);
+    try {
+      if (Date.now() - fs.statSync(file).mtimeMs > 5 * 60_000) fs.rmSync(file, { force: true });
+    } catch { /* none */ }
+    try { fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); return true; } catch { return false; }
+  }
+
+  /** The switch is done (or gave up): the hook's mark and the claim go. */
+  /** The limit mark of a session's old process: a new process (another account, or later) reports its own. */
+  clearLimitMark(key: string): void { fs.rmSync(path.join(this.dir, 'status', `${key}.limit`), { force: true }); }
+
+  releaseLimit(key: string): void {
+    for (const ext of ['limit', 'switching']) fs.rmSync(path.join(this.dir, 'status', `${key}.${ext}`), { force: true });
   }
 
   /** Every sheet, in its order. A file that cannot be read is skipped. */

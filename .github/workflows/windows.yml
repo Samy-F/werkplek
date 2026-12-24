@@ -1,0 +1,26 @@
+# De Werkplek op echte Windows: de regels (node) en de sessiehost met echte terminals (ConPTY, PowerShell)
+# in de node van VS Code zelf.
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -p .
+      - name: Regels en gegevens (zonder tmux)
+        run: node tools/test-win.mjs
+      - name: Sessiehost met echte terminals
+        run: node tools/run-in-editor.mjs test/pty/ptyhost.real.cjs
+      - name: De host overleeft wie hem startte
+        run: node tools/run-in-editor.mjs test/pty/ptyhost.survive.cjs

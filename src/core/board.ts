@@ -1,5 +1,6 @@
 import { Group, Session } from './model';
-import { groupsOn, moveGroup } from './sheets';
+import { isDefaultSessionName } from './names';
+import { groupsOn, lastPlace, moveGroup } from './sheets';
 import { Store, isGroupId, isSheetId, newId } from './store';
 
 /**
@@ -69,8 +70,9 @@ export function splitSession(store: Store, key: string, sheetId: string, before:
   }
   const g: Group = {
     id: newId('g'), todoId: null, name: found.session.name, color: { ...sheet.color }, folder: sheet.folder, doneMarked: false, tickedOffAt: null,
-    closed: false, createdAt: new Date().toISOString(), closedAt: null, sheetId: sheet.id, pos: groupsOn(store, sheet.id).length,
-    autoName: found.session.autoName, sessions: [{ ...found.session }],
+    closed: false, createdAt: new Date().toISOString(), closedAt: null, sheetId: sheet.id, pos: lastPlace(store, sheet.id),
+    // A tab that still has the name of its starter gives the task a name that follows the conversation's title, like the tab itself.
+    autoName: isDefaultSessionName(found.session) ? found.session.name : found.session.autoName, sessions: [{ ...found.session }],
   };
   store.createGroup(g);
   store.updateGroup(found.group.id, x => { x.sessions = x.sessions.filter(s => s.key !== key); });

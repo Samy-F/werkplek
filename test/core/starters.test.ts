@@ -103,6 +103,8 @@ test('installHooks puts the script and the Claude hooks at a stable place', () =
   assert.equal(out.script, path.join(data, 'bin', 'report.sh'));
   assert.equal(out.claudeSettings, path.join(data, 'bin', 'claude-hooks.json'));
   assert.ok(fs.statSync(out.script).mode & 0o100, 'report.sh is not executable');
+  assert.equal(out.sleepScript, path.join(data, 'bin', 'sleep.sh'));
+  assert.ok(fs.statSync(out.sleepScript).mode & 0o100, 'sleep.sh is not executable');
   const settings = JSON.parse(fs.readFileSync(out.claudeSettings, 'utf8'));
   const cmd = (event: string): string => settings.hooks[event][0].hooks[0].command;
   assert.equal(cmd('UserPromptSubmit'), '"$WERKPLEK_DATA_DIR/bin/report.sh" running');
@@ -260,4 +262,42 @@ test('a Claude session of a task with a todo is told the todo, on a start and on
   assert.equal(startCommand(codex, s({ kind: 'codex', agentId: null }), hooks, context), startCommand(codex, s({ kind: 'codex', agentId: null }), hooks));
   assert.equal(startCommand(shell, s({ kind: 'shell' }), hooks, context), '');
   assert.equal(todoContext('   '), null);
+});
+
+test('a new session takes the account of its werkblad, else of its project, else the default', async () => {
+  const { chooseStarter, accounts } = await import('../../src/core/starters');
+  const two = [claude2, ...DEFAULT_STARTERS];
+  assert.deepEqual(accounts(two).map(a => a.name), ['Claude 2', 'Claude']);
+  assert.equal(chooseStarter(two, { sheet: 'Claude', project: 'Claude 2', global: 'Claude 2' }).starter.name, 'Claude');
+  assert.deepEqual(chooseStarter(two, { sheet: null, project: 'Claude', global: 'Claude 2' }), { starter: claude, from: 'project' });
+  assert.deepEqual(chooseStarter(two, { global: 'Claude' }), { starter: claude, from: 'global' });
+  // A name that no longer exists is skipped, not an error.
+  assert.deepEqual(chooseStarter(two, { sheet: 'Weg', project: 'Ook weg', global: 'Claude 2' }), { starter: claude2, from: 'global' });
+});
+
+test('report.sh reads back what the extension wrote itself, and a chat that goes on drops its limit mark', () => {
+  const data = path.join(tmp, 'data d');
+  installHooks(data, resources);
+  const store = new Store(data);
+  report(data, 's_1', 'running', '{"session_id":"abc-1"}');
+  report(data, 's_1', 'waiting', '{"session_id":"abc-1","hook_event_name":"StopFailure","error":"rate_limit"}');
+  assert.equal(store.limitMarked('s_1'), true);
+  const since = store.reports().get('s_1')!.since;
+  // A resume: the extension writes the report itself, indented.
+  store.resetReport('s_1');
+  const reset = store.reports().get('s_1')!.since;
+  report(data, 's_1', 'waiting', '{"hook_event_name":"Notification"}');
+  const r = store.reports().get('s_1')!;
+  assert.deepEqual([r.agentId, r.used, r.since], ['abc-1', true, reset], 'nothing changed, so nothing was written again');
+  assert.ok(since.length > 0);
+  report(data, 's_1', 'running', '{"session_id":"abc-1"}');
+  assert.equal(store.limitMarked('s_1'), false, 'the chat went on: the limit of before no longer counts');
+});
+
+test('report.sh takes the session id of the session itself, not one further on in a tool call', () => {
+  const data = path.join(tmp, 'data e');
+  installHooks(data, resources);
+  const store = new Store(data);
+  report(data, 's_1', 'running', '{"session_id":"echt-1","hook_event_name":"PostToolUse","tool_input":{"session_id":"ander-2"},"tool_response":{"session_id":"ander-3"}}');
+  assert.equal(store.reports().get('s_1')!.agentId, 'echt-1');
 });

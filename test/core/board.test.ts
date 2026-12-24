@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { Store } from '../../src/core/store';
 import { boardLayout, moveSession, saveFront, saveScreenShares, saveWidths, screenShares, splitSession } from '../../src/core/board';
 import { groupsOn } from '../../src/core/sheets';
+import { applyTitle } from '../../src/core/names';
 import { PALETTE } from '../../src/core/model';
 import type { Group, Session, Sheet } from '../../src/core/model';
 
@@ -111,4 +112,13 @@ test('the shares of sheets that stand side by side on one screen are kept per sc
   assert.deepEqual(screenShares(store, 'w_scr'), { w_1: 0.7, w_2: 0.3 });
   saveScreenShares(store, '../evil', { w_1: 0.5 });
   assert.equal(screenShares(store, '../evil'), null, 'a screen id is a w_ id, never a path');
+});
+
+test('a tab with the name of its starter, dragged to a column of its own: the new task follows the title of the conversation', () => {
+  store.updateGroup('g_a', g => { g.sessions[1].name = 'Claude 2'; g.sessions[1].starter = 'Claude'; });
+  const id = splitSession(store, 's_2', 'w_2', null, null)!;
+  const made = store.group(id)!;
+  assert.equal(made.autoName, 'Claude 2');
+  const after = store.updateGroup(id, g => { applyTitle(g, 's_2', 'Factuur repareren'); });
+  assert.deepEqual([after.name, after.sessions[0].name], ['Factuur repareren', 'Factuur repareren']);
 });

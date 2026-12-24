@@ -16,7 +16,10 @@ export interface Timer {
   extra: number;
 }
 
-export type VandaagAction = 'start' | 'pause' | 'resume' | 'stop' | 'refresh';
+export type VandaagAction = 'start' | 'startFree' | 'pause' | 'resume' | 'stop' | 'refresh';
+
+/** A loose timer (one without a todo) is pointed at by its own id; `startFree` takes minutes (none = a stopwatch). */
+export interface VandaagExtra { sessionId?: string; minutes?: number }
 
 /** Swift writes a Date as seconds since 1 Jan 2001. */
 const APPLE_EPOCH = 978_307_200;
@@ -73,14 +76,14 @@ export class Vandaag {
   }
 
   /** Leaves a request for Vandaag. Returns its file: while that file is there, Vandaag did not take it. */
-  ask(action: VandaagAction, taskId?: string): string {
+  ask(action: VandaagAction, taskId?: string, extra: VandaagExtra = {}): string {
     const inbox = path.join(this.dir, 'requests');
     fs.mkdirSync(inbox, { recursive: true });
     const name = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
     const file = path.join(inbox, `${name}.json`);
     // Written whole or not at all: Vandaag skips names that start with a dot.
     const tmp = path.join(inbox, `.${name}.tmp`);
-    fs.writeFileSync(tmp, JSON.stringify({ action, ...(taskId ? { taskId } : {}), at: new Date().toISOString() }));
+    fs.writeFileSync(tmp, JSON.stringify({ action, ...(taskId ? { taskId } : {}), ...extra, at: new Date().toISOString() }));
     fs.renameSync(tmp, file);
     return file;
   }

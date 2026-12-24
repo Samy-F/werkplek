@@ -97,6 +97,9 @@ export class Views {
 
   detachAll(): void { for (const id of [...this.open.keys()]) this.detach(id); }
 
+  /** The session a view looks at, or null. */
+  keyOfView(viewId: string): string | null { return this.open.get(viewId)?.key ?? null; }
+
   /** The id of a view on this session, or null. */
   viewOf(key: string): string | null { for (const [id, v] of this.open) if (v.key === key) return id; return null; }
 

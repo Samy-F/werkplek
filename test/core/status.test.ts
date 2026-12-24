@@ -96,8 +96,8 @@ test('tasks carry the colour of their sheet; a done task is green', () => {
 test('a row lists its sessions with their status and starter, and shows the current Todoist title', () => {
   const row = buildOverview(v8()).sheets[0].rows[0];
   assert.deepEqual(row.sessions, [
-    { key: 's1', name: 'flyer v9', starter: 'Claude', status: 'running' },
-    { key: 's2', name: 'QR-check', starter: 'Codex', status: 'waiting' },
+    { key: 's1', name: 'flyer v9', starter: 'Claude', kind: 'claude', status: 'running', folder: '/tmp' },
+    { key: 's2', name: 'QR-check', starter: 'Codex', kind: 'codex', status: 'waiting', folder: '/tmp' },
   ]);
   assert.equal(buildOverview(v8()).sheets[0].rows[1].title, 'Stempelkaart Bakkerij Zon');
 });
@@ -163,4 +163,18 @@ test('the todo tab: today\'s whole list in Todoist order, each todo with the tas
   }
   assert.deepEqual(o.todos.filter(t => !t.groupId).map(t => [t.id, t.status, t.colorHex]), [['t3', 'new', null], ['t4', 'new', null]]);
   assert.deepEqual(buildOverview({ ...v8(), tasks: null }).todos, []);
+});
+
+test('a living agent whose place is held by its sleeper sleeps; a shell or a gone session does not', () => {
+  assert.equal(sessionStatus(session('s'), report('s', 'waiting'), true, true), 'sleeping');
+  assert.equal(sessionStatus(session('s', { kind: 'shell' }), undefined, true, true), 'none');
+  assert.equal(sessionStatus(session('s'), report('s', 'waiting'), false, true), 'stopped');
+});
+test('a task whose agents all sleep still waits on the owner', () => {
+  assert.equal(groupStatus(group('g', { sessions: [session('a'), session('b')] }), ['sleeping', 'sleeping']), 'waiting');
+});
+test('the overview shows a sleeping session as sleeping', () => {
+  const sheet: Sheet = { id: 'w_1', name: 'W', color: { nr: 1, hex: PALETTE[0] }, folder: null, pos: 0, createdAt: '', screen: null };
+  const o = buildOverview({ sheets: [sheet], groups: [group('g_1', { sheetId: 'w_1', sessions: [session('s_a'), session('s_b')] })], reports: reports(report('s_a', 'waiting'), report('s_b', 'waiting')), alive: new Set(['s_a', 's_b']), tasks: [], asleep: new Set(['s_b']) });
+  assert.deepEqual(o.sheets[0].rows[0].sessions.map(s => s.status), ['waiting', 'sleeping']);
 });

@@ -14,21 +14,44 @@ export interface Host {
   /** What a view opens to look at a session, and how it is opened. */
   attachCommand(key: string): { file: string; args: string[] };
   spawn: Spawn;
+  /** Starts a session that sleeps: no agent runs, Enter in its window starts the command in <statusDir>/<key>.sleep. */
+  startAsleep(key: string, cwd: string, env: Record<string, string>, sleeper: Sleeper): Promise<void>;
+  /** A running session falls asleep: its process ends, the session and every view on it stay. */
+  fallAsleep(key: string, cwd: string, env: Record<string, string>, sleeper: Sleeper): Promise<void>;
+  /** Presses Enter in a session (wakes a sleeping one without a message). */
+  enter(key: string): Promise<void>;
+  /** The process each living session runs right now, by key (the agent itself under tmux; the shell around it on Windows). */
+  panePids(): Promise<Map<string, number>>;
+  panePid(key: string): Promise<number | null>;
+  /** What the session's screen shows now ('' when it is gone). */
+  capture(key: string): Promise<string>;
+  /** Presses keys in the session, by their tmux names: Up, Down, Enter, Escape. */
+  press(key: string, ...keys: string[]): Promise<void>;
+  /** Types text in the session and sends it. */
+  type(key: string, text: string): Promise<void>;
 }
 
+/** What holds the place of a session that sleeps: the script tmux runs (resources/sleep.sh) and the folder with <key>.sleep. */
+export interface Sleeper { script: string; statusDir: string; }
+
 export const TMUX_BIN = '/opt/homebrew/bin/tmux';
+
+/** Windows: variables of the editor, of the Werkplek itself, and those a running Claude session hands its own children. */
+const WIN_NOT_PASSED = /^(?:VSCODE_|ELECTRON_|CHROME_|TERM_PROGRAM|WERKPLEK_)|^(?:CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT|CLAUDE_CODE_SESSION\w*|CLAUDE_CODE_EXECPATH|CLAUDE_CODE_REMOTE\w*|CLAUDE_PROJECT_DIR|CLAUDE_ENV_FILE|CLAUDE_PLUGIN_ROOT)$/i;
 
 /**
  * The environment every tmux call and every session starts from. Whoever starts the server first
  * decides what its sessions inherit, so nothing of the launching process (CLAUDE_CONFIG_DIR of a
  * Claude session, for one) may leak in. ~/.zshrc builds the rest: sessions run in a login shell.
  */
-export function cleanEnv(): Record<string, string> {
-  if (process.platform === 'win32') {
-    // Windows needs most of what it gave the editor (SystemRoot, APPDATA, PATH, ...): only what belongs to the editor or a Claude session goes.
+export function cleanEnv(from: NodeJS.ProcessEnv = process.env, win = process.platform === 'win32'): Record<string, string> {
+  if (win) {
+    // Windows has no login shell that builds the environment again: a session gets what the editor got
+    // (SystemRoot, APPDATA, PATH, and what the owner set for Claude Code himself: CLAUDE_CONFIG_DIR,
+    // CLAUDE_CODE_GIT_BASH_PATH, ...). Only what belongs to the editor or to one running Claude session goes.
     const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined || /^(VSCODE_|ELECTRON_|CLAUDE|CHROME_|TERM_PROGRAM|WERKPLEK_)/i.test(k)) continue;
+    for (const [k, v] of Object.entries(from)) {
+      if (v === undefined || WIN_NOT_PASSED.test(k)) continue;
       env[k] = v;
     }
     env.TERM = 'xterm-256color';
@@ -44,6 +67,16 @@ export function cleanEnv(): Record<string, string> {
   for (const name of ['SSH_AUTH_SOCK', 'TMPDIR']) if (process.env[name]) env[name] = process.env[name] as string;
   return env;
 }
+
+/** tmux would silently start in the home folder. */
+function checkDir(cwd: string): void {
+  let isDir = false;
+  try { isDir = fs.statSync(cwd).isDirectory(); } catch { /* missing */ }
+  if (!isDir) throw new Error(`Map bestaat niet meer: ${cwd}`);
+}
+
+/** What tmux says when its server does not run (no sessions), as opposed to a call that failed. */
+const NO_SERVER = /no server running|error connecting to|No such file or directory|no sessions/i;
 
 /** Sessions live on our own tmux server, with our own config; the owner's tmux is never touched. */
 export class Tmux implements Host {
@@ -62,10 +95,18 @@ export class Tmux implements Host {
     });
   }
 
-  /** The keys of the sessions that exist right now. No server = none. */
+  /**
+   * The keys of the sessions that exist right now. No server = none. A call that failed for another reason
+   * (it timed out on a busy Mac) is asked once more: "none" would make every session look dead.
+   */
   async alive(): Promise<Set<string>> {
-    try { return new Set((await this.run(['list-sessions', '-F', '#{session_name}'])).split('\n').filter(Boolean)); }
-    catch { return new Set(); }
+    for (let attempt = 0; ; attempt++) {
+      try { return new Set((await this.run(['list-sessions', '-F', '#{session_name}'])).split('\n').filter(Boolean)); }
+      catch (e) {
+        if (attempt >= 1 || NO_SERVER.test((e as Error).message)) return new Set();
+        await new Promise(r => setTimeout(r, 250));
+      }
+    }
   }
 
   /**
@@ -73,17 +114,61 @@ export class Tmux implements Host {
    * A key that already exists is fine: another window was first.
    */
   async start(key: string, cwd: string, command: string, env: Record<string, string>): Promise<void> {
-    let isDir = false;
-    try { isDir = fs.statSync(cwd).isDirectory(); } catch { /* missing */ }
-    if (!isDir) throw new Error(`Map bestaat niet meer: ${cwd}`);   // tmux would silently start in the home folder
+    await this.startArgv(key, cwd, ['/bin/zsh', ...(command ? ['-ilc', command] : ['-il'])], env);
+  }
+
+  /** Starts a session that runs exactly `argv`, without a login shell (a sleeping session: see resources/sleep.sh). */
+  async startArgv(key: string, cwd: string, argv: string[], env: Record<string, string>): Promise<void> {
+    checkDir(cwd);
     const args = ['new-session', '-d', '-s', key, '-x', '200', '-y', '50', '-c', cwd];
     for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
-    args.push('/bin/zsh', ...(command ? ['-ilc', command] : ['-il']));
+    args.push(...argv);
     try { await this.run(args); } catch (e) {
       if (!/duplicate session/.test((e as Error).message)) throw e;
     }
     // Someone else may have started this server without our config.
     try { await this.run(['source-file', this.o.config]); } catch { /* the session ended already */ }
+  }
+
+  /**
+   * Puts `argv` in the place of what the session runs now: that process ends, the session and every view
+   * on it stay. This is how a session falls asleep without its window on the board closing.
+   */
+  async respawn(key: string, cwd: string, argv: string[], env: Record<string, string>): Promise<void> {
+    checkDir(cwd);
+    const args = ['respawn-pane', '-k', '-t', `=${key}:`, '-c', cwd];
+    for (const [k, v] of Object.entries(env)) args.push('-e', `${k}=${v}`);
+    await this.run([...args, ...argv]);
+  }
+
+  private sleeperArgv(key: string, sleeper: Sleeper): string[] { return ['/bin/zsh', '-f', sleeper.script, sleeper.statusDir, key]; }
+
+  async startAsleep(key: string, cwd: string, env: Record<string, string>, sleeper: Sleeper): Promise<void> {
+    await this.startArgv(key, cwd, this.sleeperArgv(key, sleeper), env);
+  }
+
+  async fallAsleep(key: string, cwd: string, env: Record<string, string>, sleeper: Sleeper): Promise<void> {
+    await this.respawn(key, cwd, this.sleeperArgv(key, sleeper), env);
+  }
+
+  /** Presses Enter in a session (wakes a sleeping one without a message). */
+  async enter(key: string): Promise<void> {
+    try { await this.run(['send-keys', '-t', `=${key}:`, 'Enter']); } catch { /* the session is gone */ }
+  }
+
+  /**
+   * The process each living session runs right now (the agent, or the sleeper), by key. No server = none;
+   * a call that failed for another reason throws: "none" would say that no agent has work going.
+   */
+  async panePids(): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    try {
+      for (const line of (await this.run(['list-panes', '-a', '-F', '#{session_name} #{pane_pid}'])).split('\n')) {
+        const [name, pid] = line.split(' ');
+        if (name && Number(pid) > 0 && !out.has(name)) out.set(name, Number(pid));
+      }
+    } catch (e) { if (!NO_SERVER.test((e as Error).message)) throw e; }
+    return out;
   }
 
   /** When each living session started, in seconds since 1970. */
@@ -110,6 +195,31 @@ export class Tmux implements Host {
 
   async stop(key: string): Promise<void> {
     try { await this.run(['kill-session', '-t', `=${key}`]); } catch { /* already gone */ }
+  }
+
+  /** What the session's screen shows now ('' when it is gone). */
+  async capture(key: string): Promise<string> {
+    try { return await this.run(['capture-pane', '-p', '-t', `=${key}:`]); } catch { return ''; }
+  }
+
+  /** Presses keys in the session (tmux key names: Up, Down, Enter, Escape). */
+  async press(key: string, ...keys: string[]): Promise<void> {
+    try { await this.run(['send-keys', '-t', `=${key}:`, ...keys]); } catch { /* the session is gone */ }
+  }
+
+  /** Types text in the session and sends it (Enter apart, so the agent sees one finished line). */
+  async type(key: string, text: string): Promise<void> {
+    try {
+      await this.run(['send-keys', '-t', `=${key}:`, '-l', text]);
+      await new Promise(r => setTimeout(r, 300));
+      await this.run(['send-keys', '-t', `=${key}:`, 'Enter']);
+    } catch { /* the session is gone */ }
+  }
+
+  /** The process the session runs (the agent itself: the login shell execs it), or null. */
+  async panePid(key: string): Promise<number | null> {
+    try { const n = Number((await this.run(['display-message', '-p', '-t', `=${key}:`, '#{pane_pid}'])).trim()); return n > 0 ? n : null; }
+    catch { return null; }
   }
 
   /** How many views are attached to this session, in any window. */

@@ -58,6 +58,8 @@ export interface Sheet {
   screen: string | null;
   /** '2' = it stands in the second window of its folder (shown in the main window while that one is closed); left out = the main window. */
   win?: '2';
+  /** The starter (account) a new session on this sheet gets; left out = the project's default. */
+  account?: string;
 }
 
 /** The main window of a folder, or the second one beside it (a loose window of the editor with the same board). */
@@ -141,6 +143,7 @@ export function toSheet(raw: unknown): Sheet | null {
     id: r.id, name: text(r.name, ''), color: toColor(r.color), folder: textOrNull(r.folder),
     pos: typeof r.pos === 'number' && Number.isFinite(r.pos) ? r.pos : 0, createdAt: text(r.createdAt, ''),
     screen: textOrNull(r.screen), ...(r.win === '2' ? { win: '2' as const } : {}),
+    ...(typeof r.account === 'string' && r.account ? { account: r.account } : {}),
   };
 }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { claudeLivePid, claudeTitle } from '../../src/core/claude';
+import { claudeHasConversation, claudeLivePid, claudeTitle } from '../../src/core/claude';
 
 let home: string;
 /** Writes the file Claude Code keeps per running process: <config dir>/sessions/<pid>.json. */
@@ -108,4 +108,14 @@ test('a title line that is still being written is read the next time, not skippe
   assert.equal(claudeTitle('gesprek-half', { home, cwd: '/p' }), 'Eerste');
   fs.appendFileSync(file, line.slice(20) + '\n');
   assert.equal(claudeTitle('gesprek-half', { home, cwd: '/p' }), 'Tweede');
+});
+
+test('a conversation whose file exists in any config dir must be resumed, also right after it was missing', () => {
+  const cwd = '/Users/x/Documents/Werk';
+  assert.equal(claudeHasConversation('gesprek-u', { home, cwd }), false);
+  const dir = path.join(home, '.claudewerk', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'gesprek-u.jsonl'), '{}\n');
+  assert.equal(claudeHasConversation('gesprek-u', { home, cwd }), true, 'not held back by the cache of missing files');
+  assert.equal(claudeHasConversation('gesprek-u', { home }), true, 'without the folder it is still found');
 });

@@ -1,11 +1,15 @@
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { claudeLivePid, claudeTitle } from '../core/claude';
+import { claudeLivePid, claudeTail, claudeTitle } from '../core/claude';
 import { codexSessionsDir, codexState } from '../core/codex';
-import { Session, Sheet, Task, Win } from '../core/model';
+import { Group, Session, Sheet, Task, Win } from '../core/model';
+import { LOOP_TAIL_BYTES, Proc, SLEEP_AFTER_MINUTES, busySessions, loopPending, parsePs, processList, quietLongEnough } from '../core/sleep';
 import { QuitChoice, quit, routeGroup } from '../core/quit';
-import { DEFAULT_STARTERS, Starter, installHooks, shellQuote, todoContext } from '../core/starters';
+import { DEFAULT_STARTERS, FALLBACK_STARTER, Starter, accounts, chooseStarter, installHooks, shellQuote, todoContext } from '../core/starters';
+import { DEFAULT_OUT_MS, limitResetAt, rotationTarget, screenHitLimit } from '../core/limits';
+import { readScreen } from '../core/accountswitch';
 import { applyTitle } from '../core/names';
 import { boardLayout, moveSession, saveFront, saveScreenShares, saveWidths, screenShares, splitSession } from '../core/board';
 import { ensureSheets, joinSheet, moveGroup, newSheet, pruneSheets, setWin, sheetsFor, splitSheet } from '../core/sheets';
@@ -17,7 +21,7 @@ import { PtyHost, hostAddress } from '../core/ptyhost';
 import { HAS_TODOIST, HAS_VANDAAG, hostKind } from '../core/platform';
 import { editorPty } from '../core/views';
 import { TaskSource, Todoist, demoSource, readToken } from '../core/todoist';
-import { Vandaag, VandaagAction, vandaagDir } from '../core/vandaag';
+import { Vandaag, VandaagAction, VandaagExtra, vandaagDir } from '../core/vandaag';
 import { Prompts, editorPrompts, registerCommands } from './commands';
 import { Board, BoardMessage, BoardState } from './board';
 import { addPoint } from '../core/score';
@@ -41,6 +45,8 @@ export interface Werkplek {
   demo: boolean;
   folder: string | null;
   starters(): Starter[];
+  /** The process that holds this session's conversation outside its tmux session right now, or null. */
+  liveElsewhere(s: Session): number | null;
   refresh(): Promise<void>;
   refreshTodoist(): Promise<void>;
   /** Ticks a todo off in Todoist. Null when it worked, else what to tell the owner. */
@@ -55,8 +61,19 @@ export interface Werkplek {
   /** How often a new state was made for the board. */
   postCount(): number;
   handleMessage(m: BoardMessage): Promise<void>;
-  /** Starts every session of every open group that is not running: a resume, never a prompt. */
+  /** Starts every session of every open group that is not running, asleep (core/sleep.ts): nothing is resumed until the owner types. */
   resumeAll(): Promise<void>;
+  /**
+   * Puts these sessions to sleep, when they may: not running, no work of their own going in the background,
+   * no /loop waiting. How many fell asleep, and how many stayed awake because they were busy.
+   */
+  sleep(keys: string[]): Promise<{ slept: number; busy: number }>;
+  /** One look whether sessions have been quiet long enough to fall asleep (every minute by itself). */
+  sleepQuiet(now?: number): Promise<number>;
+  /** Sessions whose account is being switched right now: one switch at a time, and they do not fall asleep meanwhile. */
+  switching: Set<string>;
+  /** Every process on this machine (pid, parent, command line), or null when that could not be read. */
+  processes(): Promise<Proc[] | null>;
   /** Today's tasks as last read, or null when Todoist could not be read. */
   tasks(): Task[] | null;
   /** Shows a group in the window it belongs to. */
@@ -99,6 +116,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
   const store = new Store(dataDir());
   const resourcesDir = path.join(ctx.extensionPath, 'resources');
   const hooks = installHooks(store.dir, resourcesDir);
+  // Limit marks nobody took up (a project without a reserve): after a day they say nothing any more.
+  try { store.dropOldLimitMarks(); } catch { /* the next start */ }
   const tmux: Host = hostKind() === 'pty'
     ? new PtyHost({ address: process.env.WERKPLEK_HOST_ADDRESS || hostAddress(store.dir), script: hooks.hostScript, appRoot: vscode.env.appRoot })
     : new Tmux({ server: process.env.WERKPLEK_TMUX_SERVER || 'werkplek', config: hooks.tmuxConfig, spawn: editorPty(vscode.env.appRoot) });
@@ -163,12 +182,80 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
     }
   };
   const setup = new Setup(ctx.globalState);
-  /** Agents that were stopped (or lost to a restart of the Mac) come back, one after the other. */
+  /**
+   * Agents that were stopped (or lost to a restart of the Mac) come back, one after the other: asleep, so
+   * that opening the editor costs no memory. Enter in a session's window wakes it.
+   */
   const resumeAll = async (): Promise<void> => {
     for (const g of store.groups()) {
       if (g.closed) continue;
-      for (const s of g.sessions) await runner.ensureRunning(g, s, true);
+      for (const s of g.sessions) await runner.ensureRunning(g, s, true, 'asleep');
     }
+  };
+
+  /** How long an agent may wait untouched before it falls asleep; 0 = never by itself (setting werkplek.sleepAfterMinutes). */
+  const sleepAfterMs = (): number => {
+    const m = vscode.workspace.getConfiguration('werkplek').get<number>('sleepAfterMinutes');
+    return (typeof m === 'number' && Number.isFinite(m) && m >= 0 ? m : SLEEP_AFTER_MINUTES) * 60_000;
+  };
+  /** Every process on this machine, or null when that could not be read (then nothing falls asleep). */
+  const processes = (): Promise<Proc[] | null> => new Promise(resolve => {
+    const { file, args } = processList();
+    // Windows asks PowerShell, which takes a second or two to come up.
+    execFile(file, args, { maxBuffer: 32 * 1024 * 1024, timeout: 20_000, windowsHide: true }, (err, out) => resolve(err ? null : parsePs(String(out))));
+  });
+  /** A Claude conversation whose /loop waits for its next turn: that turn lives in its process, so it must keep running. */
+  const looping = (s: Session): boolean => {
+    if (s.kind !== 'claude' || !s.agentId) return false;
+    const tail = claudeTail(s.agentId, LOOP_TAIL_BYTES, { cwd: s.cwd });
+    return !!tail && loopPending(tail.text, Date.now());
+  };
+  const sleepSessions = async (list: { g: Group; s: Session }[]): Promise<{ slept: number; busy: number }> => {
+    if (!list.length) return { slept: 0, busy: 0 };
+    const procs = await processes();
+    if (!procs) return { slept: 0, busy: list.length };
+    let panes: Map<string, number>;
+    // Without the processes of the sessions nobody can be called idle: nothing falls asleep on a guess.
+    try { panes = await tmux.panePids(); } catch { return { slept: 0, busy: list.length }; }
+    const busy = busySessions(procs, panes);
+    let slept = 0;
+    let kept = 0;
+    for (const { g, s } of list) {
+      if (busy.has(s.key) || looping(s)) { kept++; continue; }
+      try { if (await runner.sleep(g, s)) slept++; } catch { /* stays awake; the next look tries again */ }
+    }
+    return { slept, busy: kept };
+  };
+  const openSessions = (): { g: Group; s: Session }[] => store.groups().filter(g => !g.closed).flatMap(g => g.sessions.map(s => ({ g, s })));
+  const sleep = async (keys: string[]): Promise<{ slept: number; busy: number }> => {
+    const alive = await tmux.alive();
+    const asleep = store.asleep();
+    const reports = store.reports();
+    const list = openSessions().filter(({ s }) => keys.includes(s.key) && s.kind !== 'shell' && alive.has(s.key) && !asleep.has(s.key) && !switching.has(s.key));
+    const running = list.filter(({ s }) => reports.get(s.key)?.status === 'running').length;
+    const result = await sleepSessions(list.filter(({ s }) => reports.get(s.key)?.status !== 'running'));
+    if (result.slept) await refresh();
+    return { slept: result.slept, busy: result.busy + running };
+  };
+  let looking = false;
+  const switching = new Set<string>();
+  const sleepQuiet = async (now = Date.now()): Promise<number> => {
+    const afterMs = sleepAfterMs();
+    if (looking || afterMs <= 0) return 0;
+    looking = true;
+    try {
+      const alive = await tmux.alive();
+      const asleep = store.asleep();
+      const reports = store.reports();
+      // A chat that waits for a free account (see checkLimits, in whichever window) stays awake: asleep it would never be looked at again.
+      const waits = store.waitingForAccount();
+      const quiet = openSessions().filter(({ s }) => !waits.has(s.key) && !switching.has(s.key) && quietLongEnough({
+        session: s, alive: alive.has(s.key), asleep: asleep.has(s.key), report: reports.get(s.key), wokeAt: store.wokeAt(s.key), typedAt: store.typedAt(s.key),
+      }, now, afterMs));
+      const { slept } = await sleepSessions(quiet);
+      if (slept) await refresh();
+      return slept;
+    } finally { looking = false; }
   };
 
   // Where today's tasks come from. The token stays in memory.
@@ -192,7 +279,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
   let notice: string | null = null;
   let posts = 0;
   let lastPosted = '';
-  let state: BoardState = { type: 'state', sheets: [], fresh: [], todos: [], elsewhere: [], closed: [], timers: [], activeSheet: null, activeKey: null, notice: null, barOn: true, widths: {}, screens: {}, front: {}, font: termFont(), sound: true, win: 'main', secondOpen: false, todosOn: true };
+  let state: BoardState = { type: 'state', sheets: [], fresh: [], todos: [], elsewhere: [], closed: [], timers: [], activeSheet: null, activeKey: null, notice: null, barOn: true, widths: {}, screens: {}, front: {}, font: termFont(), sound: true, win: 'main', secondOpen: false, todosOn: true, account: { standard: '', backups: [], out: {} } };
   /** The sheets of this folder at the last refresh: a new one made from the second window goes there. */
   let known: Set<string> | null = null;
   const barWanted = (): boolean => vscode.workspace.getConfiguration('werkplek').get<boolean>('sheetBar') !== false;
@@ -215,6 +302,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
         const alive = await tmux.alive();
         followCodex(alive, await codexStarts(alive));
         const reports = store.reports();
+        const asleep = store.asleep();
         // An agent can get a new conversation id (/clear): the report carries the current one.
         for (const g of store.groups()) {
           if (g.closed) continue;
@@ -229,6 +317,11 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
         // Projects are never mixed: this window lists the sheets of its own folder only.
         // A sheet that was made while the owner worked in the second window stands there.
         const secondOpen = board.isOpen('2');
+        // A second window that is closed shows nothing: its last sheet, once empty, may be cleaned up like any other.
+        if (!secondOpen) {
+          const last = store.activeSheet(folder, '2');
+          if (last && !store.groups().some(x => !x.closed && x.sheetId === last)) { try { store.setActiveSheet(folder, null, '2'); } catch { /* next refresh */ } }
+        }
         const before = known;
         known = new Set(store.sheets().filter(s => here(s.folder, folder)).map(s => s.id));
         if (before && secondOpen && board.lastWindow() === '2') {
@@ -237,10 +330,11 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
         const allSheets = store.sheets();
         const mine = allSheets.filter(s => here(s.folder, folder));
         const groups = store.groups();
-        const common = { timers: vandaagOn ? vandaag.timers() : [], todosOn, activeKey: board.focusedKey(), notice: notice ?? (runner.lastNotice() || null), barOn: barWanted(), font: termFont(), sound: soundWanted(), secondOpen };
+        const account = { standard: chooseStarter(starters(), { project: store.projectAccount(folder), global: vscode.workspace.getConfiguration('werkplek').get<string>('defaultStarter') || FALLBACK_STARTER }).starter.name, backups: store.projectBackups(folder), out: store.accountsOut() };
+        const common = { account, timers: vandaagOn ? vandaag.timers() : [], todosOn, activeKey: board.focusedKey(), notice: notice ?? (runner.lastNotice() || null), barOn: barWanted(), font: termFont(), sound: soundWanted(), secondOpen };
         for (const win of ['main', '2'] as const) {
           if (win === '2' && !secondOpen) continue;
-          const overview = buildOverview({ sheets: sheetsFor(mine, win, secondOpen), groups, reports, alive, tasks });
+          const overview = buildOverview({ sheets: sheetsFor(mine, win, secondOpen), groups, reports, alive, tasks, asleep });
           const others = buildOthers({ sheets: allSheets, groups, shown: new Set(overview.sheets.map(s => s.id)), tasks });
           const widths: Record<string, Record<string, number>> = {};
           const front: Record<string, string> = {};
@@ -284,11 +378,12 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
   const followCodex = (alive: Set<string>, created: Map<string, number>): void => {
     if (!created.size) return;
     const reports = store.reports();
+    const asleep = store.asleep();
     const groups = store.groups().filter(g => !g.closed);
     const claimed = new Set(groups.flatMap(g => g.sessions).filter(s => s.kind === 'codex' && s.agentId).map(s => s.agentId as string));
     for (const g of groups) for (const s of g.sessions) {
       const startedAt = created.get(s.key);
-      if (s.kind !== 'codex' || !alive.has(s.key) || startedAt === undefined) continue;
+      if (s.kind !== 'codex' || !alive.has(s.key) || asleep.has(s.key) || startedAt === undefined) continue;
       const hooked = reports.get(s.key);
       if (hooked?.agentId && !hooked.fromFile) continue;      // a hook reported: hooks work, they lead
       try {
@@ -305,10 +400,10 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
   /** How long Vandaag gets to take a request; replaced in tests. */
   let patience = 3000;
   /** Asks Vandaag something. `missed` is told to the owner when Vandaag does not take it (it is not running). */
-  const askVandaag = (action: VandaagAction, taskId?: string, missed?: string): void => {
+  const askVandaag = (action: VandaagAction, taskId?: string, missed?: string, extra?: VandaagExtra): void => {
     if (!vandaagOn) return;
     let file: string;
-    try { file = vandaag.ask(action, taskId); } catch { if (missed) void vscode.window.showWarningMessage(missed); return; }
+    try { file = vandaag.ask(action, taskId, extra); } catch { if (missed) void vscode.window.showWarningMessage(missed); return; }
     setTimeout(() => { if (vandaag.withdraw(file) && missed) void vscode.window.showWarningMessage(missed); }, patience);
   };
   const addTodo = async (title: string): Promise<void> => {
@@ -419,6 +514,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
         }
         case 'newSheet': await vscode.commands.executeCommand('werkplek.newSheet', { win }); break;
         case 'openSecondWindow': await vscode.commands.executeCommand('werkplek.openSecondWindow'); break;
+        case 'accountMenu': await vscode.commands.executeCommand('werkplek.accountMenu', { win }); break;
         case 'toWindow':
           // A sheet dragged in from the other window (or sent there): it stands in this one now.
           if (typeof m.id === 'string') await vscode.commands.executeCommand(m.win === '2' ? 'werkplek.openInNewWindow' : 'werkplek.toMainWindow', { id: m.id });
@@ -456,6 +552,13 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
         case 'timer':
           if (typeof m.id === 'string' && ['start', 'pause', 'resume', 'stop'].includes(m.action)) askVandaag(m.action, m.id, 'Vandaag draait niet, dus de timer is niet aangepast. Open Vandaag en probeer het opnieuw.');
           break;
+        case 'looseTimer': {
+          // A timer for no todo: started with minutes (none = a stopwatch), or pointed at by its own id.
+          const missed = 'Vandaag draait niet, dus de losse timer is niet aangepast. Open Vandaag en probeer het opnieuw.';
+          if (m.action === 'start') askVandaag('startFree', undefined, missed, typeof m.minutes === 'number' && m.minutes > 0 ? { minutes: Math.round(m.minutes) } : {});
+          else if (typeof m.id === 'string' && ['pause', 'resume', 'stop'].includes(m.action)) askVandaag(m.action, undefined, missed, { sessionId: m.id });
+          break;
+        }
         case 'unmarkDone': if (typeof m.id === 'string') await vscode.commands.executeCommand('werkplek.unmarkDone', { id: m.id }); break;
         case 'renameGroup': await vscode.commands.executeCommand('werkplek.rename', { id: m.id }); break;
         case 'linkTodo': if (typeof m.id === 'string') await vscode.commands.executeCommand('werkplek.linkTodo', { id: m.id }); break;
@@ -480,9 +583,101 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
     lastTodoist = Date.now();
     void refreshTodoist();
   };
+  /**
+   * Chats of this project whose account hit its limit go on with the next free account of the project's rotation
+   * (its standard account, then its reserves, round again); only when a reserve is set. The hook marks a limit
+   * (report.sh: <key>.limit); the screen is the back-up for a turn the hook missed. An account that is out stays
+   * out until the reset time its screen gave (else five hours). With every account out a chat waits, and goes on
+   * by itself as soon as one is free again.
+   */
+  let checkingLimits = false;
+  const limitShown = new Map<string, boolean>();
+  const clock = (t: number): string => new Date(t).toLocaleString('nl-NL', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const checkLimits = async (): Promise<void> => {
+    if (demo || checkingLimits) return;
+    const backups = store.projectBackups(folder);
+    if (!backups.length) {
+      // No reserve (any more): nothing waits for one. A wait left on disk would keep its chat awake for good.
+      const left = store.waitingForAccount();
+      if (left.size) {
+        const mine = new Set(store.sheets().filter(sh => here(sh.folder, folder)).map(sh => sh.id));
+        for (const g of store.groups()) if (!g.closed && g.sheetId && mine.has(g.sheetId)) for (const s of g.sessions) if (left.has(s.key)) store.setWaitingForAccount(s.key, false);
+      }
+      return;
+    }
+    checkingLimits = true;
+    try {
+      const standard = chooseStarter(starters(), { project: store.projectAccount(folder), global: vscode.workspace.getConfiguration('werkplek').get<string>('defaultStarter') || FALLBACK_STARTER }).starter.name;
+      const rotation = [standard, ...backups];
+      const mine = new Set(store.sheets().filter(sh => here(sh.folder, folder)).map(sh => sh.id));
+      let alive = await tmux.alive();
+      let asleep = store.asleep();
+      let reports = store.reports();
+      const all = accounts(starters());
+      let waits = store.waitingForAccount();
+      for (const g of store.groups()) {
+        if (g.closed || !g.sheetId || !mine.has(g.sheetId)) continue;
+        for (const s of g.sessions) {
+          if (s.kind !== 'claude' || !alive.has(s.key) || asleep.has(s.key)) continue;
+          const markedAt = store.limitMarkedAt(s.key);
+          // A mark is newer than what was read before the loop: the hook writes it just before the report.
+          if (markedAt !== null) reports = store.reports();
+          const running = reports.get(s.key)?.status === 'running';
+          const screen = running ? '' : await tmux.capture(s.key);
+          const shows = !running && screenHitLimit(screen);
+          const before = limitShown.get(s.key);
+          // The screen counts only when the message comes up while this window looks: a resumed chat can show an old one.
+          // A look while it runs says nothing: the message of before may still stand there when its turn ends.
+          if (!running) limitShown.set(s.key, shows);
+          // A mark counts once the chat stands still (a chat that runs went on by itself; its hook drops the mark).
+          const hit = (markedAt !== null && !running) || (shows && before === false);
+          if (hit) {
+            // Counted from when the limit was hit: a mark nobody took up (no reserve then, a window that was closed) may be days old.
+            const at = markedAt ?? Date.now();
+            const until = limitResetAt(screen, new Date(at)) ?? store.accountsOut()[s.starter] ?? at + DEFAULT_OUT_MS;
+            if (until <= Date.now()) { store.clearLimitMark(s.key); continue; }       // that limit is over: nothing to move
+            store.markAccountOut(s.starter, until);
+          } else if (!waits.has(s.key)) continue;
+          else if (running || !shows) { store.setWaitingForAccount(s.key, false); continue; }   // the owner went on with it himself
+          const out = store.accountsOut();
+          if (!hit && out[s.starter] === undefined) {
+            // Waited for its own account, which is free again: it goes on where it is. Only in an input line:
+            // a menu of Claude (what to do at a limit) is closed first, and the words come at the next look.
+            if (readScreen(screen) !== 'ready') { await tmux.press(s.key, 'Escape'); continue; }
+            store.setWaitingForAccount(s.key, false);
+            await tmux.type(s.key, 'ga verder');
+            continue;
+          }
+          const to = rotationTarget(s.starter, rotation, all, out);
+          if (!to) {
+            store.clearLimitMark(s.key);
+            if (!waits.has(s.key)) {
+              store.setWaitingForAccount(s.key, true);
+              const free = Math.min(...rotation.map(a => out[a] ?? Infinity));
+              void vscode.window.showWarningMessage(`"${s.name}": alle accounts zitten aan hun limiet (${rotation.join(', ')}). Hij gaat vanzelf verder${Number.isFinite(free) ? ` rond ${clock(free)}` : ''}.`);
+            }
+            continue;
+          }
+          if (switching.has(s.key) || !store.claimLimit(s.key)) continue;      // the owner switches it now, or another window is on it
+          store.setWaitingForAccount(s.key, false);
+          try { await vscode.commands.executeCommand('werkplek.autoSwitch', { key: s.key, to }); }
+          finally { store.releaseLimit(s.key); }
+          // A switch takes up to a minute and a half: what was read before it is old by now.
+          alive = await tmux.alive();
+          asleep = store.asleep();
+          reports = store.reports();
+          waits = store.waitingForAccount();
+        }
+      }
+    } catch { /* next look */ } finally { checkingLimits = false; }
+  };
+  const limitLook = demo ? undefined : setInterval(() => { void checkLimits(); }, 15_000);
+
   const everyMinute = setInterval(todoistSoon, 60_000);
   const liveness = setInterval(() => { if (vscode.window.state.focused) void refresh(); }, 15_000);
-  const watcher = store.watch(() => { void refresh(); });
+  // Agents that waited untouched long enough fall asleep, in every window alike (a session sleeps once: see Store.markAsleep).
+  const sleepy = demo ? undefined : setInterval(() => { void sleepQuiet(); }, 60_000);
+  const watcher = store.watch(() => { void refresh(); if (store.anyLimit()) void checkLimits(); });
   const vandaagWatcher = vandaagOn ? vandaag.watch(() => { void refresh(); }) : { dispose: () => undefined };
 
   ctx.subscriptions.push(
@@ -492,7 +687,11 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
     }),
     vscode.commands.registerCommand('werkplek.open', () => { openBoard(true); }),
     vscode.commands.registerCommand('werkplek.noop', () => { /* a key the terminal on the board keeps for itself */ }),
-    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('terminal.integrated') || e.affectsConfiguration('editor.fontFamily') || e.affectsConfiguration('werkplek')) void refresh(); }),
+    vscode.workspace.onDidChangeConfiguration(e => {
+      const font = e.affectsConfiguration('terminal.integrated') || e.affectsConfiguration('editor.fontFamily');
+      if (font) board.setFont(termFont());        // the terminals that are open take the new font at once
+      if (font || e.affectsConfiguration('werkplek')) void refresh();
+    }),
     vscode.commands.registerCommand('werkplek.refresh', () => refreshTodoist()),
     vscode.commands.registerCommand('werkplek.setup', async () => { await setup.apply(); void vscode.window.showInformationMessage('De editor is ingericht als werkplek. Terugdraaien kan met "Werkplek: Inrichting terugdraaien".'); }),
     vscode.commands.registerCommand('werkplek.undoSetup', async () => { void vscode.window.showInformationMessage((await setup.undo()) ? 'De oude instellingen staan terug.' : 'Er viel niets terug te draaien.'); }),
@@ -500,12 +699,13 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<Werkplek> 
     vscode.window.registerUriHandler({ handleUri: uri => { void current?.handleUri(uri); } }),
     board.onDidChange(() => { void refresh(); }),
     vscode.window.onDidChangeWindowState(s => { if (s.focused) todoistSoon(); }),
-    { dispose: () => { clearInterval(everyMinute); clearInterval(liveness); watcher.dispose(); vandaagWatcher.dispose(); current = undefined; } },
+    { dispose: () => { clearInterval(everyMinute); clearInterval(liveness); if (limitLook) clearInterval(limitLook); if (sleepy) clearInterval(sleepy); watcher.dispose(); vandaagWatcher.dispose(); current = undefined; } },
   );
 
   current = {
-    store, tmux, runner, board, setup, demo, folder, starters, refresh, refreshTodoist, closeTodo, openTodos, celebrate, vandaag, resumeAll,
+    store, tmux, runner, board, setup, demo, folder, starters, refresh, refreshTodoist, closeTodo, openTodos, celebrate, vandaag, resumeAll, sleep, sleepQuiet, switching, processes,
     lastState: () => state, postCount: () => posts, handleMessage,
+    liveElsewhere: x => liveElsewhere(x),
     tasks: () => tasks,
     showGroup: (id, focusKey) => { runner.clearMessages(); return showGroup(id, { store, layout: board, windowFolder: folder, openFolder, focusKey }); },
     showSheet: id => { runner.clearMessages(); return showSheet(id, { store, layout: board, windowFolder: folder, openFolder }); },

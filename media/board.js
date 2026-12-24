@@ -11,8 +11,8 @@
   const T = { session: 'application/x-werkplek-sessie', group: 'application/x-werkplek-taak', todo: 'application/x-werkplek-todo', sheet: 'application/x-werkplek-werkblad' };
   const STATUS_ICON = { waiting: 'wait', running: 'run', idle: 'idle', new: 'new', done: 'done' };
   const STATUS_TEXT = { waiting: 'wacht op jou', running: 'draait', idle: 'geen agent', new: 'nog niet begonnen', done: 'klaar' };
-  const SESSION_ICON = { waiting: 'wait', running: 'run', stopped: 'stopped', none: 'idle' };
-  const SESSION_TEXT = { waiting: 'wacht op jou', running: 'draait', stopped: 'gestopt', none: 'shell' };
+  const SESSION_ICON = { waiting: 'wait', running: 'run', sleeping: 'sleep', stopped: 'stopped', none: 'idle' };
+  const SESSION_TEXT = { waiting: 'wacht op jou', running: 'draait', sleeping: 'slaapt (Enter maakt hem wakker)', stopped: 'gestopt', none: 'shell' };
 
   let state = null;            // what the extension last sent
   let drag = null;             // { kind, id, key, title } while something is dragged: nothing redraws under a drag
@@ -27,8 +27,9 @@
   let viewSeq = 0;
   let pendingReveal = null;    // a reveal that came before the first state
   let selected = null;         // id of the task that was last clicked or typed in: Cmd+T and Cmd+W are about this one
+  let sizing = false;          // a divider is being dragged: a redraw would replace it under the pointer, so it waits
   const UNDO_MS = 10000;
-  const finishing = new Map(); // task or todo id -> { at, timer }: its round was pressed; it is done once the time to undo is over
+  const finishing = new Map(); // task or todo id -> { at, timer, type }: its round was pressed; it is done once the time to undo is over
   let sideTab = saved.sideTab === 'todo' ? 'todo' : 'work';   // the tab of the side bar in front: the work (sheets) or the todos of today
   let sideHidden = saved.sideHidden === true;   // the side bar is closed (Cmd+E or the icon on top)
   let newTodo = null;          // the field for a new todo: one node for good, so a redraw never eats what is being typed
@@ -55,6 +56,15 @@
   const you = on => { const i = el('i', 'you'); i.hidden = !on; return i; };
   const post = m => vscode.postMessage(m);
   const keep = () => vscode.setState({ ...(vscode.getState() || {}), front: Object.fromEntries(front) });
+  /** What is being finished is kept with the page: a reload (or the editor closing) within the ten seconds must not lose it. */
+  const keepFinishing = () => vscode.setState({ ...(vscode.getState() || {}), finishing: [...finishing].map(([id, w]) => ({ id, at: w.at, type: w.type })) });
+  /** After the time to undo, `type` is sent: finishNow for a task, tickTodo for a todo that was not begun. */
+  function armFinish(id, type, at) {
+    const timer = setTimeout(() => { finishing.delete(id); keepFinishing(); post({ type, id }); draw(); }, Math.max(0, UNDO_MS - (Date.now() - at)));
+    finishing.set(id, { at, timer, type });
+    keepFinishing();
+  }
+  const stopFinish = id => { const wait = finishing.get(id); if (!wait) return; clearTimeout(wait.timer); finishing.delete(id); keepFinishing(); };
   /** Which window this page is: the main one, or the second one (a loose window with the same board). */
   const WIN = () => (state && state.win === '2' ? '2' : 'main');
   const ctx = obj => JSON.stringify({ ...obj, win: WIN(), preventDefaultContextMenuItems: true });
@@ -78,20 +88,38 @@
     return row.sessions[0] ? row.sessions[0].key : null;
   };
   const tabName = (row, s) => (s.name === 'Nieuwe sessie' ? row.title : s.name);
+  /** The Claude account a session runs on, or '' (not Claude, or its name already says it). */
+  const acctOf = (row, s) => (s.kind === 'claude' && s.starter && s.starter !== tabName(row, s) ? s.starter : '');
+  /** A session's name with, super small below it, the account it runs on. */
+  const nameBox = (row, s) => {
+    const box = el('span', 'sname');
+    const acct = acctOf(row, s);
+    if (!acct) { box.textContent = tabName(row, s); return box; }
+    box.classList.add('two');
+    box.append(el('span', 'nm', tabName(row, s)), el('small', 'acct', acct));
+    return box;
+  };
   /** The column that is marked: the one with the keyboard, or an empty one that was clicked. */
   const isCur = row => row.sessions.some(s => s.key === state.activeKey) || (!row.sessions.length && row.id === selected);
   const markCur = () => { for (const n of app.querySelectorAll('.col')) { const f = rowOf(n.dataset.group); n.classList.toggle('cur', !!f && isCur(f.row)); } };
   function select(groupId) {
-    if (selected === groupId) return;
-    selected = groupId;
-    post({ type: 'focusGroup', id: groupId });
+    if (selected !== groupId) { selected = groupId; post({ type: 'focusGroup', id: groupId }); }
     // A click in the sheet beside the open one: that one is the open sheet now (new sessions go there).
+    // (also a click back in the task that was selected before: its sheet is the open one again)
     const found = state ? rowOf(groupId) : null;
     if (found && found.sheet.id !== visible && inView(found.sheet.id)) setVisible(found.sheet.id);
     if (state) markCur();
   }
 
   // ---------------------------------------------------------------- dragging
+  /** A divider that is dragged holds the pointer: a redraw waits until it is let go (also when the pointer is lost). */
+  function holdSizing(node) {
+    sizing = true;
+    const done = () => { if (!sizing) return; sizing = false; if (pending && !drag) { pending = false; draw(); } };
+    node.addEventListener('pointerup', () => setTimeout(done, 0), { once: true });
+    node.addEventListener('lostpointercapture', () => setTimeout(done, 0), { once: true });
+    node.addEventListener('pointercancel', () => setTimeout(done, 0), { once: true });
+  }
   function startDrag(event, what, node) {
     drag = what;
     event.dataTransfer.effectAllowed = 'move';
@@ -172,7 +200,12 @@
     main.setAttribute('aria-label', row.title + ', ' + STATUS_TEXT[row.status]);
     main.title = row.title;
     if (current) main.setAttribute('aria-current', 'true');
-    main.append(el('span', 'title', row.title));
+    const only = !isTodo && row.sessions && row.sessions.length === 1 ? acctOf(row, row.sessions[0]) : '';
+    if (only) {
+      const box = el('span', 'title two');
+      box.append(el('span', 'nm', row.title), el('small', 'acct', only));
+      main.append(box);
+    } else main.append(el('span', 'title', row.title));
     if (!isTodo) main.addEventListener('dblclick', () => post({ type: 'renameGroup', id: row.id }));
     wrap.append(roundOf(row, isTodo, wrap), main);
     if (isTodo) wrap.append(btn('mini', '＋', 'Sessie starten: ' + row.title, () => post({ type: 'startTask', id: row.id, sheetId: visible, before: null, ask: true })));
@@ -186,10 +219,10 @@
     if (!isTodo && row.sessions.length > 1) {
       for (const s of row.sessions) {
         const b = btn('sess' + (s.key === state.activeKey ? ' cur' : ''), '', s.name + ', ' + SESSION_TEXT[s.status], () => post({ type: 'openSession', key: s.key }));
-        b.dataset.vscodeContext = ctx({ webviewSection: 'session', key: s.key, groupId: row.id });
+        b.dataset.vscodeContext = ctx({ webviewSection: 'session', key: s.key, groupId: row.id, kind: s.kind });
         b.draggable = true;
         b.addEventListener('dragstart', e => { e.stopPropagation(); startDrag(e, { kind: 'session', key: s.key, title: s.name }, b); });
-        b.append(tag(icon(SESSION_ICON[s.status], s.status === 'waiting' || s.status === 'running' ? row.colorHex : null), 's', s.key), el('span', 'sname', tabName(row, s)));
+        b.append(tag(icon(SESSION_ICON[s.status], s.status === 'waiting' || s.status === 'running' ? row.colorHex : null), 's', s.key), nameBox(row, s));
         nodes.push(b);
       }
     }
@@ -220,7 +253,7 @@
     if (!wait) return null;
     wrap.classList.add('finishing');
     wrap.style.setProperty('--left', (Date.now() - wait.at) + 'ms');
-    return btn('round undo', '↩', 'Ongedaan maken: ' + title + ' is nog niet afgerond', () => { clearTimeout(wait.timer); finishing.delete(id); draw(); });
+    return btn('round undo', '↩', 'Ongedaan maken: ' + title + ' is nog niet afgerond', () => { stopFinish(id); draw(); });
   }
 
 
@@ -284,7 +317,7 @@
     const out = [];
     let order = 0;
     for (const sheet of state.sheets) for (const row of sheet.rows) for (const s of row.sessions) {
-      out.push({ where: 'here', key: s.key, groupId: row.id, name: tabName(row, s), task: row.title, sheet: sheet.name, folder: '', agent: s.starter, status: s.status, colorHex: sheet.colorHex, order: order++ });
+      out.push({ where: 'here', key: s.key, groupId: row.id, name: tabName(row, s), task: row.title, sheet: sheet.name, folder: s.folder || '', agent: s.starter, status: s.status, colorHex: sheet.colorHex, order: order++ });
     }
     for (const t of state.elsewhere || []) for (const s of t.sessions) {
       out.push({ where: 'elsewhere', key: s.key, groupId: t.id, name: s.name === 'Nieuwe sessie' ? t.title : s.name, task: t.title, sheet: t.sheet || '', folder: s.folder, agent: s.starter || s.kind, status: 'none', colorHex: t.colorHex, order: order++ });
@@ -352,7 +385,7 @@
     if (hit.sheet) bits.push(hit.sheet);
     if (hit.where === 'elsewhere') bits.push('ander venster');
     if (hit.where === 'closed') bits.push(when(hit.closedAt));
-    if (hit.where !== 'here' && hit.folder) bits.push(hit.folder.split('/').filter(Boolean).pop() || hit.folder);
+    if (hit.where !== 'here' && hit.folder) bits.push(hit.folder.split(/[\\/]/).filter(Boolean).pop() || hit.folder);
     const sub = el('span', 'hsub', bits.join(' · '));
     b.append(top, sub);
     b.setAttribute('aria-label', hit.name + (bits.length ? ', ' + bits.join(', ') : '') + (hit.where === 'closed' ? ': weer openen' : ': openen'));
@@ -459,8 +492,7 @@
     else {
       // Not begun: there is nothing to close, so no warning. Ten seconds to take it back, then it is ticked off in Todoist.
       round = undoOf(todo.id, todo.title, wrap) || btn('round', '', 'Afvinken: ' + todo.title, () => {
-        const timer = setTimeout(() => { finishing.delete(todo.id); post({ type: 'tickTodo', id: todo.id }); draw(); }, UNDO_MS);
-        finishing.set(todo.id, { at: Date.now(), timer });
+        armFinish(todo.id, 'tickTodo', Date.now());
         post({ type: 'scored', kind: 'todo', id: todo.id, title: todo.title });     // the party comes at once, not after the ten seconds
         draw();
       });
@@ -487,6 +519,32 @@
     return wrap;
   }
 
+  /** Timers for no todo (tea, a call, a break): kept by Vandaag like the others; started here or in Vandaag. */
+  function looseBox() {
+    const box = el('section', 'loose');
+    for (const t of (state.timers || []).filter(x => !x.taskIds.length)) {
+      const name = t.minutes === null ? 'Losse stopwatch' : 'Losse timer van ' + Math.round(t.minutes + t.extra / 60) + 'm';
+      const wrap = el('div', 'rowwrap todo timing loose');
+      wrap.dataset.loose = t.id;
+      const c = clockOf(t, Date.now());
+      const clock = el('span', 'clock' + (c.over ? ' over' : '') + (t.pausedAt ? ' paused' : ''), c.text);
+      clock.dataset.timer = t.id;
+      const ask = action => () => post({ type: 'looseTimer', action, id: t.id });
+      const row = el('div', 'row');
+      row.append(el('span', 'title', name + (t.pausedAt ? ', gepauzeerd' : '')));
+      wrap.append(el('span', 'round', '⏱'), row, clock,
+        t.pausedAt ? btn('mini keep', '▶', 'Hervatten: ' + name, ask('resume')) : btn('mini keep', '❙❙', 'Pauzeren: ' + name, ask('pause')),
+        btn('mini keep', '■', 'Stoppen: ' + name, ask('stop')));
+      box.append(wrap);
+    }
+    const start = el('div', 'loosestart');
+    start.append(el('span', 'loosehint', 'Losse timer'));
+    for (const m of [5, 15, 25, 45]) start.append(btn('pill', m + 'm', 'Losse timer van ' + m + ' minuten (aan niets gekoppeld)', () => post({ type: 'looseTimer', action: 'start', minutes: m })));
+    start.append(btn('pill', 'Stopwatch', 'Losse stopwatch (aan niets gekoppeld)', () => post({ type: 'looseTimer', action: 'start' })));
+    box.append(start);
+    return box;
+  }
+
   function todoTab(scroll) {
     if (!newTodo) {
       newTodo = el('input', 'newtodo');
@@ -501,7 +559,7 @@
         newTodo.value = '';
       });
     }
-    scroll.append(newTodo);
+    scroll.append(newTodo, looseBox());
     const todos = state.todos || [];
     const box = el('section', 'todos');
     for (const todo of todos) box.append(todoRow(todo));
@@ -589,6 +647,7 @@
     const resize = el('div', 'resize');
     resize.addEventListener('pointerdown', e => {
       resize.setPointerCapture(e.pointerId);
+      holdSizing(resize);
       resize.classList.add('on');
       const move = ev => { const w = Math.max(200, Math.min(520, ev.clientX)); document.documentElement.style.setProperty('--side-w', w + 'px'); };
       const up = () => {
@@ -634,6 +693,27 @@
     dropZone(plus, { accepts: d => d.foreign || d.kind !== 'sheet' || joined(d.id), drop: d => dropOnSheet(d, null, null) });
     const acts = el('div', 'acts');
     // The main window opens the second one (for a second screen); the second one says which it is.
+    // The project's account, with the reserves chats rotate to by themselves at a limit; an account that is out says so.
+    const acc = state.account || { standard: '', backups: [], out: {} };
+    if (acc.standard) {
+      const out = acc.out || {};
+      const backups = acc.backups || [];
+      const ring = [acc.standard, ...backups];
+      const off = ring.filter(a => out[a]);
+      const title = backups.length
+        ? `Nieuwe sessies: ${acc.standard}. Zit een account aan zijn limiet, dan gaat de chat verder met het volgende vrije: ${ring.join(' → ')} → ${acc.standard}.`
+          + (off.length ? ` Nu op: ${off.map(a => `${a} (tot ${new Date(out[a]).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })})`).join(', ')}.` : '')
+        : `Nieuwe sessies: ${acc.standard}. Geen reserve bij een limiet. Klik om reserves te kiezen of een account toe te voegen.`;
+      const a = btn('act account', '', title, () => post({ type: 'accountMenu' }));
+      const name = el('span', 'accname' + (out[acc.standard] ? ' out' : ''), '◉ ' + acc.standard);
+      a.append(name);
+      if (backups.length) {
+        const r = el('span', 'accbackup', '↻ ');
+        backups.forEach((b, i) => { if (i) r.append(', '); r.append(el('span', out[b] ? 'out' : '', b)); });
+        a.append(r);
+      }
+      acts.append(a);
+    }
     if (WIN() === 'main') acts.append(btn('act second', '⧉ 2e venster', 'Het 2e venster openen, voor een tweede scherm (rechtsklik op een werkblad: Openen in nieuw venster)', () => post({ type: 'openSecondWindow' })));
     else acts.append(el('span', 'wintag', '2e venster'));
     acts.append(btn('act', '＋ Sessie', 'Een losse sessie op dit werkblad', () => post({ type: 'newGroup', sheetId: visible })));
@@ -653,7 +733,7 @@
     t.setAttribute('aria-label', 'Werkblad ' + sheet.name + (sheet.waiting ? ', wacht op jou' : ''));
     if (sheet.id === visible) t.setAttribute('aria-current', 'true');
     t.dataset.vscodeContext = ctx({ webviewSection: 'sheet', id: sheet.id, joined: joined(sheet.id) });
-    t.append(el('span', '', sheet.name), el('small', '', String(sheet.rows.length)));
+    t.append(el('span', 'tname', sheet.name), el('small', '', String(sheet.rows.length)));
     const i = state.sheets.indexOf(sheet);
     if (i < 8 || i === state.sheets.length - 1) t.title = 'Werkblad ' + sheet.name + ' (' + KEY(String(i < 8 ? i + 1 : 9), false) + ')';
     t.append(tag(you(sheet.waiting), 'w', sheet.id));
@@ -692,13 +772,17 @@
     rec.colorHex = sheet.colorHex;
     rec.tint = tint;
     const key = frontOf(row);
-    if (rec.key && rec.key !== key) { detach(rec); rec.stopped = false; }
+    if (rec.key && rec.key !== key) { detach(rec); rec.stopped = false; rec.held = false; }
     rec.key = key;
 
     const col = el('div', 'col' + (isCur(row) ? ' cur' : ''));
     col.addEventListener('pointerdown', () => select(row.id), true);
     col.style.setProperty('--c', row.status === 'done' ? 'var(--done)' : sheet.colorHex);
-    const w = state.widths && state.widths[sheet.id] && state.widths[sheet.id][row.id];
+    // As wide as the owner dragged it. A task that came after that has no share yet: it gets the average of the others,
+    // not the sliver that "1" is beside shares of 33.
+    const shares = (state.widths && state.widths[sheet.id]) || {};
+    const given = rows.map(r => shares[r.id]).filter(x => x > 0);
+    const w = shares[row.id] > 0 ? shares[row.id] : (given.length ? given.reduce((a, b) => a + b, 0) / given.length : 0);
     if (w) col.style.flexGrow = String(w * 100);
     col.dataset.group = row.id;
     const head = el('div', 'colhead');
@@ -717,11 +801,17 @@
       t.tabIndex = 0;
       t.setAttribute('aria-selected', s.key === key ? 'true' : 'false');
       t.setAttribute('aria-label', tabName(row, s) + ', ' + SESSION_TEXT[s.status]);
-      t.title = tabName(row, s) + (row.sessions.length > 1 || tabName(row, s) !== row.title ? ' · ' + row.title : '');
+      t.title = tabName(row, s) + (row.sessions.length > 1 || tabName(row, s) !== row.title ? ' · ' + row.title : '') + (s.kind === 'claude' && s.starter && s.starter !== tabName(row, s) ? ' · account ' + s.starter : '');
       t.dataset.key = s.key;
-      t.dataset.vscodeContext = ctx({ webviewSection: 'session', key: s.key, groupId: row.id });
-      t.append(tag(icon(SESSION_ICON[s.status], s.status === 'waiting' || s.status === 'running' ? sheet.colorHex : null), 's', s.key), el('span', 'sname', tabName(row, s)));
-      const pick = () => { if (front.get(row.id) !== s.key || key !== s.key) { front.set(row.id, s.key); keep(); post({ type: 'front', groupId: row.id, key: s.key }); } wantFocus = s.key; draw(); };
+      t.dataset.vscodeContext = ctx({ webviewSection: 'session', key: s.key, groupId: row.id, kind: s.kind });
+      t.append(tag(icon(SESSION_ICON[s.status], s.status === 'waiting' || s.status === 'running' ? sheet.colorHex : null), 's', s.key), nameBox(row, s));
+      const pick = () => {
+        if (front.get(row.id) !== s.key || key !== s.key) { front.set(row.id, s.key); keep(); post({ type: 'front', groupId: row.id, key: s.key }); }
+        // Already in front with its terminal open: nothing to draw, the keyboard goes straight in (a redraw would leave it nowhere).
+        if (key === s.key && rec.term && rec.key === s.key && !rec.stopped) { wantFocus = null; select(row.id); rec.term.focus(); return; }
+        wantFocus = s.key;
+        draw();
+      };
       t.addEventListener('click', pick);
       t.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
       t.addEventListener('dblclick', () => post({ type: 'renameSession', key: s.key }));
@@ -777,14 +867,17 @@
     };
     dropZone(col, {
       // A dragged sheet is not for one column: the whole sheet takes it (left or right half).
-      accepts: d => !(d.kind === 'group' && d.id === row.id) && d.kind !== 'sheet',
+      accepts: d => d.kind !== 'sheet',
       over: e => {
+        // Its own task: taken (so the sheet behind it does not move it to the end), and nothing happens.
+        if (drag.kind === 'group' && drag.id === row.id) return;
         const z = zoneAt(drag, e.clientX);
         if (!mark) { mark = el('div', 'dropmark'); col.append(mark); }
         mark.className = 'dropmark ' + z;
       },
       leave: () => { if (mark) { mark.remove(); mark = null; } },
       drop: (d, e) => {
+        if (d.kind === 'group' && d.id === row.id) return;
         const z = zoneAt(d, e.clientX);
         // The only tab of this very column, dropped on its own edge: it stays where it is.
         if (d.kind === 'session' && row.sessions.length === 1 && row.sessions[0].key === d.key) return;
@@ -818,6 +911,7 @@
     g.addEventListener('pointerdown', e => {
       e.preventDefault();
       g.setPointerCapture(e.pointerId);
+      holdSizing(g);
       g.classList.add('on');
       const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
       const total = a.width + b.width, startX = e.clientX, ga = parseFloat(left.style.flexGrow || '1'), gb = parseFloat(right.style.flexGrow || '1');
@@ -861,6 +955,7 @@
     g.addEventListener('pointerdown', e => {
       e.preventDefault();
       g.setPointerCapture(e.pointerId);
+      holdSizing(g);
       g.classList.add('on');
       const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
       const total = a.width + b.width, startX = e.clientX, sum = parseFloat(left.style.flexGrow || '1') + parseFloat(right.style.flexGrow || '1');
@@ -964,10 +1059,24 @@
     if (visible === id) return;
     visible = id;
     post({ type: 'show', sheetId: id });
+    leaveOutOfView();
     // The marks in the side bar and the bar follow without a full redraw.
     for (const n of app.querySelectorAll('.sec')) n.classList.toggle('on', n.querySelector('.shead .name') && n === sideSecOf(id));
     for (const n of app.querySelectorAll('.bar .tab')) { n.classList.toggle('on', n.dataset.sheet === id); n.classList.toggle('near', n.dataset.sheet !== id && inView(n.dataset.sheet)); }
     attachVisible();
+  }
+  /**
+   * What was selected on a sheet that is no longer in view is not meant any more: Cmd+T and Cmd+W are about what
+   * is on screen, and typing must not go to a terminal out of sight.
+   */
+  function leaveOutOfView() {
+    const sel = selected ? rowOf(selected) : null;
+    if (selected && (!sel || !inView(sel.sheet.id))) { selected = null; post({ type: 'focusGroup', id: null }); }
+    const typing = state.activeKey ? sessionOf(state.activeKey) : null;
+    if (typing && !inView(typing.sheet.id)) post({ type: 'focusSession', key: null });
+    const active = document.activeElement;
+    const sheet = active && active.closest ? active.closest('.sheet') : null;
+    if (sheet && active.closest('.term') && !inView(sheet.dataset.sheet)) active.blur();
   }
   /** After a switch by key the keyboard goes along to the first task of the sheet: left behind in a sheet out of view, typing would go there. */
   function keyboardTo(id) {
@@ -1004,7 +1113,9 @@
   }
   function theme(hex, tint) {
     const css = getComputedStyle(document.body);
-    const v = (name, fallback) => (css.getPropertyValue(name).trim() || fallback);
+    // The board is dark whatever the editor's theme: the colours of a light theme would be dark text on this dark ground.
+    const light = document.body.classList.contains('vscode-light') || document.body.classList.contains('vscode-high-contrast-light');
+    const v = (name, fallback) => ((!light && css.getPropertyValue(name).trim()) || fallback);
     const t = { background: ground(hex, tint), foreground: v('--vscode-terminal-foreground', '#c9ccd3'), cursor: v('--vscode-terminalCursor-foreground', '#c9ccd3'), selectionBackground: v('--vscode-terminal-selectionBackground', '#3a4150') };
     for (const c of ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White']) {
       const a = v('--vscode-terminal-ansi' + c, ''); if (a) t[c.toLowerCase()] = a;
@@ -1039,7 +1150,7 @@
   }
 
   function attach(rec) {
-    if (rec.attached || rec.stopped || !rec.key || !window.Terminal || !rec.host.isConnected) return;
+    if (rec.attached || rec.stopped || rec.held || !rec.key || !window.Terminal || !rec.host.isConnected) return;
     if (rec.hideTimer) { clearTimeout(rec.hideTimer); rec.hideTimer = null; }
     const term = new window.Terminal({ ...font(), theme: theme(rec.colorHex, rec.tint), cursorBlink: true, allowProposedApi: true, scrollback: 2000, macOptionIsMeta: false, drawBoldTextInBrightColors: false, minimumContrastRatio: 1 });
     rec.host.replaceChildren();
@@ -1070,6 +1181,9 @@
         e.preventDefault();
         return false;
       }
+      // Windows: Ctrl+V (or Ctrl+Shift+V) pastes. Left to the browser, which hands the text to the terminal;
+      // the key itself would reach the agent as a control code (Claude Code reads that as "paste an image").
+      if (!IS_MAC && e.ctrlKey && !e.altKey && !e.metaKey && (e.key || '').toLowerCase() === 'v') return false;
       return true;
     });
     term.onData(data => post({ type: 'input', viewId, data }));
@@ -1243,20 +1357,27 @@
   // ---------------------------------------------------------------- drawing
   function draw() {
     if (!state) return;
-    if (drag) { pending = true; return; }
+    if (drag || sizing) { pending = true; return; }
     shape = shapeOf(state);
     const focused = document.activeElement;
     const keepTerm = focused && focused.closest && focused.closest('.term') ? focused : null;
     const scrollLeft = strip ? strip.scrollLeft : 0;
     const sideScroll = app.querySelector('.side .scroll');
     const sideTop = sideScroll ? sideScroll.scrollTop : 0;
+    // A sheet with more columns than fit: where the owner scrolled it stays (a redraw makes its row of columns anew).
+    const colsLeft = new Map([...app.querySelectorAll('.sheet')].map(n => [n.dataset.sheet, n.querySelector('.cols')]).filter(([, c]) => c && c.scrollLeft > 0).map(([id, c]) => [id, c.scrollLeft]));
     const finderSel = finder ? [finder.selectionStart, finder.selectionEnd] : [0, 0];
 
-    if (!visible || !sheetOf(visible)) visible = state.activeSheet && sheetOf(state.activeSheet) ? state.activeSheet : (state.sheets[0] ? state.sheets[0].id : null);
+    if (!visible || !sheetOf(visible)) {
+      visible = state.activeSheet && sheetOf(state.activeSheet) ? state.activeSheet : (state.sheets[0] ? state.sheets[0].id : null);
+      // Another sheet than the extension thinks (the open one went to the other window, or was closed): it is told,
+      // or the next new task would land on the sheet that left.
+      if (visible && visible !== state.activeSheet) post({ type: 'show', sheetId: visible });
+    }
     const side = sideHidden ? null : drawSide();
     const main = el('main', 'main');
     if (state.barOn) main.append(drawBar());
-    else { const float = sideToggle(); float.classList.add('float'); main.append(float); }
+    else { const float = sideToggle(); float.classList.add('float'); main.append(float); main.classList.add('nobar'); }
     strip = el('div', 'strip');
     strip.addEventListener('scroll', () => { clearTimeout(onScroll.t); onScroll.t = setTimeout(onScroll, 80); }, { passive: true });
     if (!state.sheets.length) {
@@ -1285,13 +1406,15 @@
     // Columns of tasks that are gone let go of their terminal.
     const live = new Set(state.sheets.flatMap(s => s.rows.map(r => r.id)));
     const known = new Set([...live, ...(state.todos || []).flatMap(t => [t.id, t.groupId])]);
-    for (const [id, wait] of finishing) if (!known.has(id)) { clearTimeout(wait.timer); finishing.delete(id); }
+    // (A todo that was being ticked off stays while the list of today is still empty: right after a reload Todoist was not read yet.)
+    for (const [id, wait] of [...finishing]) if (!known.has(id) && !(wait.type === 'tickTodo' && !(state.todos || []).length)) stopFinish(id);
     for (const [id, rec] of cols) if (!live.has(id)) { detach(rec); cols.delete(id); }
     for (const rec of cols.values()) if (rec.stopped && rec.key && !rec.host.querySelector('.waiting')) showStopped(rec, rec.stoppedText);
 
     if (side) app.replaceChildren(side, main); else app.replaceChildren(main);
     const ns = app.querySelector('.side .scroll');
     if (ns) ns.scrollTop = sideTop;
+    for (const [id, left] of colsLeft) { const c = app.querySelector(`.sheet[data-sheet="${CSS.escape(id)}"] .cols`); if (c) c.scrollLeft = left; }
     if (focused && focused === newTodo && newTodo.isConnected) newTodo.focus();
     if (focused && focused === finder && finder.isConnected) { const a = finderSel[0], b = finderSel[1]; finder.focus(); try { finder.setSelectionRange(a, b); } catch { /* fine */ } }
     // Keep the strip where it was; a sheet that moved in the list is followed.
@@ -1315,10 +1438,12 @@
   let drawn = '';
   let shape = '';
   /** Everything that decides what is on screen, except the statuses: when only a status changed, nothing is redrawn. */
-  const shapeOf = s => JSON.stringify({ ...s, activeKey: null, sheets: s.sheets.map(x => ({ ...x, waiting: null, rows: x.rows.map(r => ({ ...r, status: r.status === 'done' ? 'done' : '', colorHex: r.colorHex, sessions: r.sessions.map(y => ({ ...y, status: null })) })) })) });
+  const shapeOf = s => JSON.stringify({ ...s, activeKey: null, todos: (s.todos || []).map(t => ({ ...t, status: t.status === 'done' ? 'done' : '' })), sheets: s.sheets.map(x => ({ ...x, waiting: null, rows: x.rows.map(r => ({ ...r, status: r.status === 'done' ? 'done' : '', colorHex: r.colorHex, sessions: r.sessions.map(y => ({ ...y, status: null })) })) })) });
   function patchStatus() {
     const groupStatus = new Map(), sessionStatus = new Map(), colorOf = new Map();
     for (const sh of state.sheets) for (const r of sh.rows) { groupStatus.set(r.id, r.status); colorOf.set(r.id, r.colorHex); for (const x of r.sessions) { sessionStatus.set(x.key, x.status); colorOf.set(x.key, sh.colorHex); } }
+    // A todo whose task stands in another window: its sign in the todo list follows too.
+    for (const t of state.todos || []) if (t.groupId && !groupStatus.has(t.groupId)) groupStatus.set(t.groupId, t.status);
     for (const n of app.querySelectorAll('.ic[data-g]')) { const st = groupStatus.get(n.dataset.g); if (st) { n.className = 'ic ' + STATUS_ICON[st]; } }
     for (const n of app.querySelectorAll('.ic[data-s]')) {
       const st = sessionStatus.get(n.dataset.s);
@@ -1349,6 +1474,8 @@
     if (m.focusKey) {
       const found = sessionOf(m.focusKey);
       if (found) {
+        // The extension keeps the tab in front too (Cmd+W is about that one): it hears of a change made here.
+        if (frontOf(found.row) !== m.focusKey) post({ type: 'front', groupId: found.row.id, key: m.focusKey });
         front.set(found.row.id, m.focusKey); keep(); wantFocus = m.focusKey;
         const rec = cols.get(found.row.id);
         if (rec) rec.stopped = false;       // asked for on purpose: it may start
@@ -1397,11 +1524,13 @@
     e.stopImmediatePropagation();
     if (e.repeat) return;
     const at = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.col') : null;
-    const on = state && state.activeKey ? sessionOf(state.activeKey) : null;
+    // Only what is on screen is meant: the session that last had the keyboard may stand on a sheet that was left since.
+    const last = state && state.activeKey ? sessionOf(state.activeKey) : null;
+    const on = last && inView(last.sheet.id) ? last : null;
     const groupId = (at && at.dataset.group) || (selected && state && rowOf(selected) ? selected : null) || (on ? on.row.id : null);
     if (k === 't') { post({ type: 'addSession', id: groupId, by: 'key' }); return; }
     const rec = groupId ? cols.get(groupId) : null;
-    post({ type: 'closeSession', key: rec ? rec.key : ((state && state.activeKey) || null), by: 'key' });
+    post({ type: 'closeSession', key: rec ? rec.key : (on ? state.activeKey : null), by: 'key' });
   }, true);
 
   window.addEventListener('message', event => {
@@ -1417,6 +1546,24 @@
         rec.stopped = true;
         showStopped(rec, m.type === 'failed' ? (m.message || 'Deze sessie kon niet starten.') + ' Klik om het opnieuw te proberen.' : 'Sessie gestopt. Klik om hem te hervatten.');
       }
+    } else if (m.type === 'hold') {
+      // Its process is being replaced (another account): the terminal lets go and waits, with why.
+      for (const rec of cols.values()) {
+        if (rec.key !== m.key) continue;
+        detach(rec);
+        rec.stopped = false;
+        rec.held = true;
+        rec.host.replaceChildren(el('div', 'waiting', m.text || 'Even geduld…'));
+      }
+    } else if (m.type === 'release') {
+      // The new process runs: the terminal opens on it, the keyboard stays where it was.
+      for (const rec of cols.values()) {
+        if (rec.key !== m.key || !rec.held) continue;
+        rec.held = false;
+        rec.host.replaceChildren();
+        if (state && state.activeKey === rec.key) wantFocus = rec.key;
+        if (inView(rec.sheetId)) attach(rec);
+      }
     } else if (m.type === 'celebrate') {
       celebrate(m);
     } else if (m.type === 'toggleSide') {
@@ -1424,8 +1571,7 @@
     } else if (m.type === 'finishing') {
       // The owner said yes to the warning: ten seconds to take it back, then the task is finished.
       if (typeof m.id !== 'string' || finishing.has(m.id)) return;
-      const timer = setTimeout(() => { finishing.delete(m.id); post({ type: 'finishNow', id: m.id }); draw(); }, UNDO_MS);
-      finishing.set(m.id, { at: Date.now(), timer });
+      armFinish(m.id, 'finishNow', Date.now());
       draw();
     } else if (m.type === 'reveal') {
       if (!state) pendingReveal = m; else reveal(m);
@@ -1436,4 +1582,8 @@
   new MutationObserver(() => { for (const rec of cols.values()) if (rec.term) rec.term.options.theme = theme(rec.colorHex, rec.tint); }).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
   if (saved.sideW) document.documentElement.style.setProperty('--side-w', saved.sideW);
   post({ type: 'ready' });
+  // What was being finished when the page went away: the rest of its ten seconds, or at once when they passed.
+  for (const f of Array.isArray(saved.finishing) ? saved.finishing : []) {
+    if (f && typeof f.id === 'string' && (f.type === 'finishNow' || f.type === 'tickTodo') && !finishing.has(f.id)) armFinish(f.id, f.type, Number(f.at) || 0);
+  }
 })();

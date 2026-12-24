@@ -31,6 +31,20 @@ export function claudeLivePid(agentId: string, opts: { home?: string; alive?: (p
   return null;
 }
 
+/** The conversation a running Claude process holds now (it changes when a conversation is copied to another account), or null. */
+export function claudeSessionOfPid(pid: number, opts: { home?: string } = {}): string | null {
+  const home = opts.home ?? os.homedir();
+  let configDirs: string[];
+  try { configDirs = fs.readdirSync(home).filter(n => n.startsWith('.claude')); } catch { return null; }
+  for (const configDir of configDirs) {
+    try {
+      const file = JSON.parse(fs.readFileSync(path.join(home, configDir, 'sessions', `${pid}.json`), 'utf8')) as { sessionId?: unknown };
+      if (typeof file.sessionId === 'string' && file.sessionId) return file.sessionId;
+    } catch { /* not in this config dir */ }
+  }
+  return null;
+}
+
 const CHUNK = 1024 * 1024;
 /** How far back a first look goes for a title; a conversation writes its title again every few dozen lines. */
 const BACK_MAX = 32 * CHUNK;
@@ -55,6 +69,16 @@ function readPiece(fd: number, start: number, length: number): Buffer {
   const buffer = Buffer.alloc(length);
   const read = fs.readSync(fd, buffer, 0, length, start);
   return buffer.subarray(0, read);
+}
+
+/**
+ * Whether Claude Code already keeps this conversation (its file exists, in any config dir). Such an id can only be
+ * resumed: starting it again with --session-id fails at once ("Session ID … is already in use"). Not cached.
+ */
+export function claudeHasConversation(agentId: string, opts: { home?: string; cwd?: string } = {}): boolean {
+  const home = opts.home ?? os.homedir();
+  missing.delete(`${home}\n${agentId}\n${opts.cwd ?? ''}`);
+  return locate(home, agentId, opts.cwd) !== null;
 }
 
 /** What is known of a conversation file: its titles up to `size` (the end of its last whole line). */
@@ -165,5 +189,23 @@ export function claudeTitle(agentId: string, opts: { home?: string; cwd?: string
       else { k = scanBack(fd, size); known.set(file, k); }
     } finally { fs.closeSync(fd); }
     return k.custom ?? k.ai;
+  } catch { return null; }
+}
+
+/**
+ * The end of a Claude conversation's file (at most `bytes`) and when it was last written, or null when
+ * there is no such file (yet). For the look whether a /loop still waits for its next turn (core/sleep.ts).
+ */
+export function claudeTail(agentId: string, bytes: number, opts: { home?: string; cwd?: string } = {}): { text: string; mtimeMs: number } | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(agentId) || agentId.includes('..')) return null;
+  const file = locate(opts.home ?? os.homedir(), agentId, opts.cwd);
+  if (!file) return null;
+  try {
+    const st = fs.statSync(file);
+    const fd = fs.openSync(file, 'r');
+    try {
+      const start = Math.max(0, st.size - bytes);
+      return { text: readPiece(fd, start, st.size - start).toString('utf8'), mtimeMs: st.mtimeMs };
+    } finally { fs.closeSync(fd); }
   } catch { return null; }
 }

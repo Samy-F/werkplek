@@ -107,6 +107,8 @@ button.round:hover .ic:not(.done)::before { border-radius: 50%; border: 2px soli
 .ic.wait::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 .ic.idle::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: currentColor; opacity: .5; }
 .ic.stopped::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; }
+/* slaapt: een maansikkel (het proces is gestopt, de plek blijft) */
+.ic.sleep::before { content: ""; width: 11px; height: 11px; border-radius: 50%; box-shadow: inset -4px -2px 0 0 currentColor; transform: rotate(-15deg); }
 .ic.new::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #4a4f5a; }
 .ic.done::before { content: "✓"; font-size: 14px; font-weight: 700; line-height: 1; color: var(--done); }
 @keyframes wp-spin { to { transform: rotate(360deg); } }
@@ -122,6 +124,8 @@ button.round:hover .ic:not(.done)::before { border-radius: 50%; border: 2px soli
 .bar .tabs::-webkit-scrollbar { display: none; }
 .bar .tab { display: flex; align-items: center; gap: 9px; padding: 8px 16px 9px; color: var(--soft); border-top: 3px solid transparent; white-space: nowrap; flex-shrink: 0; font-size: 15px; }
 .bar .tab small { font-size: 12px; color: var(--faint); }
+/* A sheet named after a long conversation title does not push the other tabs and the buttons out of the bar. */
+.bar .tab .tname { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
 .bar .tab { position: relative; cursor: pointer; }
 .bar .tab:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 /* Het kruisje van een werkblad: op de plek van het aantal (en de stip) zodra je over de tab gaat, zodat geen tab van breedte verandert. */
@@ -236,6 +240,13 @@ button.round:hover .ic:not(.done)::before { border-radius: 50%; border: 2px soli
 .clock.paused { color: var(--soft); }
 .clock.over { color: #e0796b; }
 .mini.keep { opacity: 1; font-size: 11px; }
+/* Losse timers: aan geen todo gekoppeld, boven de todo's; daaronder de knoppen om er een te starten. */
+section.loose { padding-left: 3px; margin-bottom: 6px; }
+.rowwrap.loose .round { font-size: 14px; color: var(--you); }
+.loosestart { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 0 10px 4px 13px; }
+.loosehint { font-size: 12px; color: var(--faint); margin-right: 3px; }
+.loosestart .pill { padding: 2px 8px; font-size: 12px; color: var(--soft); border: 1px solid var(--line); background: none; }
+.loosestart .pill:hover { color: var(--strong); border-color: var(--ring); background: var(--lift); }
 
 /* ---------- het icoon dat de zijbalk opent en sluit (Cmd+E) ---------- */
 .sidetoggle { flex-shrink: 0; align-self: center; width: 32px; height: 32px; margin: 0 6px 4px 0; display: inline-flex; align-items: center; justify-content: center; color: var(--soft); }
@@ -244,6 +255,8 @@ button.round:hover .ic:not(.done)::before { border-radius: 50%; border: 2px soli
 .sidetoggle .panel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; border-right: 1.5px solid currentColor; }
 .sidetoggle.on .panel::before { background: currentColor; opacity: .55; }
 .sidetoggle.float { position: absolute; top: 6px; left: 6px; z-index: 5; margin: 0; background: var(--top); }
+/* Without the bar on top that button floats over the first column of each screen: its head makes room. */
+.main.nobar .screen > .sheet:first-child > .cols > .col:first-child > .colhead, .main.nobar .screen > .sheet:first-child > .slabel { padding-left: 44px; }
 .main { position: relative; }
 
 /* ---------------------------------------------------------------- the party when something is finished */
@@ -294,3 +307,15 @@ canvas.confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointe
 
 /* The second window: the main window has a button to open it, the second one says which it is. */
 .bar .wintag { padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--strong); background: color-mix(in srgb, var(--ring) 30%, transparent); white-space: nowrap; }
+
+/* Het account (Claude, Claude 2, Werk) super klein onder de naam van een sessie. */
+.two { display: flex; flex-direction: column; justify-content: center; line-height: 1.15; }
+.two .nm { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.two .acct { font-size: 10px; font-weight: 400; letter-spacing: .02em; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stab.on .two .acct, .sess.cur .two .acct { color: var(--soft); }
+
+/* The project's account on top, with its reserve at a limit. */
+.bar .act.account { display: inline-flex; align-items: baseline; gap: 6px; }
+.bar .act.account .accname { color: var(--strong); }
+.bar .act.account .accbackup { font-size: 12px; color: var(--soft); }
+.bar .act.account .out { text-decoration: line-through; opacity: .6; }

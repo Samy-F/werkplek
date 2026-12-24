@@ -45,6 +45,8 @@ export interface BoardState {
   secondOpen: boolean;
   /** Todos exist here (Todoist on the owner's Mac; not on Windows): else no todo tab, no link button. */
   todosOn: boolean;
+  /** The account new sessions of this project get, the reserves chats rotate to at a limit (none = they wait), and which accounts are out until when. */
+  account: { standard: string; backups: string[]; out: Record<string, number> };
 }
 
 /** What the page shows when something is finished: today's score after it (see core/score.ts). */
@@ -59,8 +61,10 @@ export type BoardMessage =
   | { type: 'tickTodo'; id: string }
   | { type: 'scored'; kind: 'task' | 'todo'; id: string; title: string }
   | { type: 'openSecondWindow' }
+  | { type: 'accountMenu' }
   | { type: 'toWindow'; id: string; win: Win }
   | { type: 'timer'; action: 'start' | 'pause' | 'resume' | 'stop'; id: string }
+  | { type: 'looseTimer'; action: 'start' | 'pause' | 'resume' | 'stop'; id?: string; minutes?: number }
   | { type: 'addSession'; id: string | null; by?: 'key' }
   | { type: 'openSession' | 'renameSession' | 'focusSession'; key: string }
   | { type: 'reopenSession'; id: string; key: string }
@@ -98,6 +102,8 @@ interface Pane {
 export class Board {
   static readonly viewType = 'werkplek.board';
   private readonly panes = new Map<Win, Pane>();
+  /** Sessions whose process is being replaced (another account): their terminals wait, with why. */
+  private readonly held = new Map<string, string>();
   private readonly states = new Map<Win, BoardState>();
   /** The window the owner last did something in: questions, the party and new sheets go there. */
   private lastWin: Win = 'main';
@@ -111,6 +117,8 @@ export class Board {
   /** Which page a view belongs to: its output goes there. */
   private readonly viewWin = new Map<string, Win>();
   private seq = 0;
+  /** When a stamp of typing was last written, per session. */
+  private readonly typedAt = new Map<string, number>();
   readonly views: Views;
   /** Tests only: the last messages from and to the page (type and view or session), newest last. */
   readonly log: string[] = [];
@@ -280,7 +288,7 @@ export class Board {
         return;
       }
       case 'attach': await this.attach(viewId(m.viewId), m.key, m.cols, m.rows, win); return;
-      case 'input': this.views.input(m.viewId, typeof m.data === 'string' ? m.data : ''); return;
+      case 'input': this.views.input(m.viewId, typeof m.data === 'string' ? m.data : ''); this.typed(m.viewId); return;
       case 'resize':
         if (this.starting.has(m.viewId)) this.sizes.set(m.viewId, { cols: m.cols, rows: m.rows });
         else this.views.resize(m.viewId, m.cols, m.rows);
@@ -299,9 +307,36 @@ export class Board {
     }
   }
 
+  /** The owner typed in a terminal: its session is not quiet (core/sleep.ts). Written at most every half minute per session. */
+  private typed(viewId: unknown): void {
+    const key = typeof viewId === 'string' ? this.views.keyOfView(viewId) : null;
+    if (!key || Date.now() - (this.typedAt.get(key) ?? 0) < 30_000) return;
+    this.typedAt.set(key, Date.now());
+    this.deps.store.markTyped(key);
+  }
+
+  /**
+   * The terminals on a session let go and wait, with a line why: its process is about to be replaced (another
+   * account). Without this the page kept a terminal on the old process, dead until the board was reloaded.
+   */
+  holdViews(key: string, text: string): void {
+    this.held.set(key, text);
+    this.views.detachSession(key);
+    for (const p of this.panes.values()) void p.panel.webview.postMessage({ type: 'hold', key, text });
+  }
+
+  /** The session runs again: its terminals open on the new process. */
+  releaseViews(key: string): void {
+    if (!this.held.delete(key)) return;
+    for (const p of this.panes.values()) void p.panel.webview.postMessage({ type: 'release', key });
+  }
+
   /** Opens a view on a session; a session that does not run is resumed first (never a prompt). */
   private async attach(viewId: string, key: string, cols: number, rows: number, win: Win): Promise<void> {
     if (!viewId || typeof key !== 'string') return;
+    // Being switched: starting it here would race the switch (and start it with the old account).
+    const heldWhy = this.held.get(key);
+    if (heldWhy !== undefined) { void this.panes.get(win)?.panel.webview.postMessage({ type: 'hold', key, text: heldWhy }); return; }
     const token = ++this.seq;
     const pane = this.panes.get(win);
     const panel = pane?.panel;
@@ -315,10 +350,13 @@ export class Board {
     // The page let go meanwhile, or the board closed (or reloaded): nothing to attach to.
     if (this.starting.get(viewId) !== token || !panel || this.panes.get(win)?.panel !== panel) return;
     this.starting.delete(viewId);
+    // A switch of account began while it started: this view would hang on the process that is about to stop.
+    const heldNow = this.held.get(key);
+    if (heldNow !== undefined) { this.sizes.delete(viewId); this.viewWin.delete(viewId); void panel.webview.postMessage({ type: 'hold', key, text: heldNow }); return; }
     const size = this.sizes.get(viewId) ?? { cols, rows };
     this.sizes.delete(viewId);
     let why = '';
-    if (!ok) why = this.deps.runner.lastNotice() || this.deps.runner.lastError() || 'Deze sessie kon niet starten.';
+    if (!ok) why = this.deps.runner.whyNot(key) || this.deps.runner.lastNotice() || this.deps.runner.lastError() || 'Deze sessie kon niet starten.';
     else {
       try { this.views.attach(viewId, key, size.cols, size.rows); }
       catch (e) { why = `De terminal kon niet openen: ${(e as Error).message}`; }

@@ -477,6 +477,22 @@ describe('the board', () => {
     assert.equal(w.store.group(leeg.id).sessions.length, 1);
   });
 
+  it('Cmd+W on an empty sheet closes the sheet after a question', async () => {
+    const sheet = makeSheet(w, 'Leeg blad');
+    await w.showSheet(sheet.id);
+    await sleep(300);
+    let asked = null;
+    w.setPrompts({ pick: async () => undefined, input: async () => undefined, confirm: async message => { asked = message; return false; }, folder: async f => f });
+    await vscode.commands.executeCommand('werkplek.closeActiveSession');
+    assert.equal(asked, 'Werkblad "Leeg blad" sluiten?');
+    assert.ok(w.store.sheet(sheet.id), 'no: the sheet stays');
+    await sleep(300);
+    w.setPrompts({ pick: async () => undefined, input: async () => undefined, confirm: async () => true, folder: async f => f });
+    await vscode.commands.executeCommand('werkplek.closeActiveSession');
+    w.setPrompts(null);
+    assert.equal(w.store.sheet(sheet.id), null);
+  });
+
   it('a session that stopped resumes when its terminal attaches again', async () => {
     const sheet = makeSheet(w, 'Hervat');
     const g = makeGroup(w, 'Hervat', ['h'], { sheetId: sheet.id });
@@ -524,6 +540,50 @@ describe('the board', () => {
     assert.equal(shown, 'here');
     assert.equal(w.store.activeSheet(folder()), sheet.id);
     await until(() => attachedKeys(w).includes(g.sessions[0].key), 'its terminal attached');
+  });
+
+  it('accounts: a werkblad beats the project default; a chat switches account and goes on with the same conversation', async () => {
+    const fake = w.starters()[0];
+    w.setStarters([{ ...fake, name: 'Account A' }, { ...fake, name: 'Account B' }, { name: 'Shell', kind: 'shell', start: '', resume: '' }]);
+    const pickLabel = want => ({ pick: async items => items.find(i => i.label.startsWith(want)), input: async () => undefined, confirm: async () => true, folder: async f => f });
+    try {
+      const sheet = makeSheet(w, 'Accounts');
+      await w.showSheet(sheet.id);
+      // Project default: B. A new session takes it.
+      w.setPrompts(pickLabel('Account B'));
+      await vscode.commands.executeCommand('werkplek.projectAccount');
+      assert.equal(w.store.projectAccount(w.folder), 'Account B');
+      await w.handleMessage({ type: 'newGroup', sheetId: sheet.id });
+      const g = await until(() => w.store.groups().find(x => !x.closed && x.sheetId === sheet.id), 'a task on the sheet');
+      assert.equal(g.sessions[0].starter, 'Account B');
+      // The werkblad says A: the next session there takes A.
+      w.setPrompts(pickLabel('Account A'));
+      await vscode.commands.executeCommand('werkplek.sheetAccount', { id: sheet.id });
+      assert.equal(w.store.sheet(sheet.id).account, 'Account A');
+      await vscode.commands.executeCommand('werkplek.addSession', { id: g.id });
+      const second = await until(() => w.store.group(g.id).sessions[1], 'a second session');
+      assert.equal(second.starter, 'Account A');
+      // "Standaard volgen" takes the werkblad's own choice away again.
+      w.setPrompts(pickLabel('Standaard volgen'));
+      await vscode.commands.executeCommand('werkplek.sheetAccount', { id: sheet.id });
+      assert.equal(w.store.sheet(sheet.id).account, undefined);
+      // The first chat goes on with A: its process restarts with the other starter, same key and conversation id.
+      const first = w.store.group(g.id).sessions[0];
+      await until(() => alive().includes(first.key), 'the first session runs');
+      const before = (await w.tmux.created()).get(first.key);
+      await sleep(1100);        // tmux counts in whole seconds
+      w.setPrompts(pickLabel('Account A'));
+      await vscode.commands.executeCommand('werkplek.sessionAccount', { key: first.key });
+      const after = w.store.group(g.id).sessions.find(s => s.key === first.key);
+      assert.equal(after.starter, 'Account A');
+      assert.equal(after.agentId, first.agentId);
+      assert.equal(after.name, 'Account A 2', 'a name that only said the account follows it');
+      await until(async () => (await w.tmux.created()).get(first.key) > before, 'its process started again');
+    } finally {
+      w.setPrompts(null);
+      w.setStarters(null);
+      w.store.setProjectAccount(w.folder, null);
+    }
   });
 
   it('closing the board leaves every session running; opening it again attaches again', async () => {

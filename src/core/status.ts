@@ -1,18 +1,20 @@
 import { DONE_GREEN, Group, PALETTE, Report, Session, Sheet, Task } from './model';
 import { shownSessionName } from './names';
+import { shortFolder } from './search';
 
-/** none = a shell: it has no status. */
-export type SessionStatus = 'running' | 'waiting' | 'stopped' | 'none';
+/** none = a shell: it has no status. sleeping: its agent stopped, its place stays (core/sleep.ts). */
+export type SessionStatus = 'running' | 'waiting' | 'sleeping' | 'stopped' | 'none';
 /** idle = only shells. */
 export type GroupStatus = 'waiting' | 'running' | 'done' | 'idle';
 
-export function sessionStatus(s: Session, report: Report | undefined, alive: boolean): SessionStatus {
+export function sessionStatus(s: Session, report: Report | undefined, alive: boolean, asleep = false): SessionStatus {
   if (!alive) return 'stopped';
   if (s.kind === 'shell') return 'none';
+  if (asleep) return 'sleeping';
   return report ? report.status : 'waiting';
 }
 
-/** Done wins; then running; an agent that does not run waits on the owner (also when it is stopped). */
+/** Done wins; then running; an agent that does not run waits on the owner (also when it is stopped or sleeps). */
 export function groupStatus(g: Group, statuses: SessionStatus[]): GroupStatus {
   if (g.doneMarked || g.tickedOffAt) return 'done';
   if (statuses.includes('running')) return 'running';
@@ -27,7 +29,7 @@ export interface Row {
   title: string;
   status: GroupStatus | 'new';
   colorHex: string | null;
-  sessions: { key: string; name: string; starter: string; status: SessionStatus }[];
+  sessions: { key: string; name: string; starter: string; kind: Session['kind']; status: SessionStatus; folder: string }[];
   /** A task (group) that hangs on a Todoist todo: its id. Left out when it hangs on none. */
   todoId?: string;
 }
@@ -41,6 +43,8 @@ export interface SheetView {
   waiting: boolean;
   /** Sheets with the same value stand on one screen, side by side; null = a screen of its own. */
   screen: string | null;
+  /** The account new sessions on it get, when the sheet has its own. */
+  account?: string;
   rows: Row[];
 }
 
@@ -61,14 +65,16 @@ export interface Overview { sheets: SheetView[]; fresh: Row[]; todos: TodoView[]
  * a row. `tasks` is today's list in Todoist's order, or null when Todoist could not be read: then the
  * sheets still show and only the tasks that were not started are missing.
  */
-export function buildOverview(input: { sheets: Sheet[]; groups: Group[]; reports: Map<string, Report>; alive: Set<string>; tasks: Task[] | null }): Overview {
+export function buildOverview(input: { sheets: Sheet[]; groups: Group[]; reports: Map<string, Report>; alive: Set<string>; tasks: Task[] | null; asleep?: Set<string> }): Overview {
   const open = input.groups.filter(g => !g.closed);
+  const asleep = input.asleep ?? new Set<string>();
+  const statusOf = (s: Session): SessionStatus => sessionStatus(s, input.reports.get(s.key), input.alive.has(s.key), asleep.has(s.key));
   const titles = new Map((input.tasks ?? []).map(t => [t.id, t.title]));
   const byPlace = (a: Group, b: Group): number => a.pos - b.pos || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
   const sheets: SheetView[] = input.sheets.map(sheet => {
     const rows: Row[] = open.filter(g => g.sheetId === sheet.id).sort(byPlace).map(group => {
       const sessions = group.sessions.map(s => ({
-        key: s.key, name: shownSessionName(s), starter: s.starter, status: sessionStatus(s, input.reports.get(s.key), input.alive.has(s.key)),
+        key: s.key, name: shownSessionName(s), starter: s.starter, kind: s.kind, status: statusOf(s), folder: shortFolder(s.cwd),
       }));
       const status = groupStatus(group, sessions.map(s => s.status));
       return {
@@ -76,7 +82,7 @@ export function buildOverview(input: { sheets: Sheet[]; groups: Group[]; reports
         colorHex: status === 'done' ? DONE_GREEN : sheet.color.hex, sessions, ...(group.todoId ? { todoId: group.todoId } : {}),
       };
     });
-    return { id: sheet.id, name: sheet.name, colorHex: sheet.color.hex, waiting: rows.some(r => r.status === 'waiting'), screen: sheet.screen, rows };
+    return { id: sheet.id, name: sheet.name, colorHex: sheet.color.hex, waiting: rows.some(r => r.status === 'waiting'), screen: sheet.screen, ...(sheet.account ? { account: sheet.account } : {}), rows };
   });
   const taken = new Set(open.map(g => g.todoId).filter((id): id is string => !!id));
   const fresh: Row[] = (input.tasks ?? []).filter(t => !taken.has(t.id))
@@ -86,7 +92,7 @@ export function buildOverview(input: { sheets: Sheet[]; groups: Group[]; reports
   const todos: TodoView[] = (input.tasks ?? []).map(t => {
     const group = open.filter(g => g.todoId === t.id).sort(byPlace)[0];
     const row = group ? rowOf.get(group.id) : undefined;
-    const status = row ? row.status : group ? groupStatus(group, group.sessions.map(s => sessionStatus(s, input.reports.get(s.key), input.alive.has(s.key)))) : 'new';
+    const status = row ? row.status : group ? groupStatus(group, group.sessions.map(statusOf)) : 'new';
     return { id: t.id, title: t.title, groupId: group ? group.id : null, status, colorHex: row ? row.colorHex : group ? (status === 'done' ? DONE_GREEN : group.color.hex) : null };
   });
   return { sheets, fresh, todos };

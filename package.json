@@ -3,7 +3,7 @@
   "displayName": "Werkplek",
   "description": "Sessies van Claude Code en terminals op werkbladen",
   "publisher": "samyfarahat",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "engines": {
     "vscode": "^1.100.0"
@@ -208,6 +208,61 @@
         "command": "werkplek.toMainWindow",
         "title": "Naar het hoofdvenster",
         "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.sheetAccount",
+        "title": "Account van werkblad…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.projectAccount",
+        "title": "Standaard-account van dit project…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.projectBackup",
+        "title": "Reserve-account bij limiet voor dit project…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.addAccount",
+        "title": "Account toevoegen…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.accountMenu",
+        "title": "Accounts van dit project…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.sessionAccount",
+        "title": "Verder met ander account…",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.sleepSession",
+        "title": "Laten slapen (geheugen vrij)",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.wakeSession",
+        "title": "Wakker maken",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.sleepSheet",
+        "title": "Werkblad laten slapen (geheugen vrij)",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.groupToNewWindow",
+        "title": "Taak openen in nieuw venster",
+        "category": "Werkplek"
+      },
+      {
+        "command": "werkplek.nextAccount",
+        "title": "Verder met het volgende vrije account",
+        "category": "Werkplek"
       }
     ],
     "configuration": {
@@ -259,6 +314,12 @@
           "type": "boolean",
           "default": true,
           "description": "Toon de werkbladen ook als tabs bovenaan het werkvlak. De zijbalk met het overzicht is er altijd."
+        },
+        "werkplek.sleepAfterMinutes": {
+          "type": "number",
+          "default": 90,
+          "minimum": 0,
+          "description": "Na hoeveel minuten zonder activiteit een agent vanzelf gaat slapen: het proces stopt en het geheugen komt vrij. Het venster blijft open; Enter maakt hem wakker en het gesprek gaat verder. 0 = nooit vanzelf."
         }
       }
     },
@@ -373,6 +434,46 @@
           "command": "werkplek.moveToSheet",
           "when": "webviewId == 'werkplek.board' && webviewSection == 'session'",
           "group": "1_open@1"
+        },
+        {
+          "command": "werkplek.sheetAccount",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet'",
+          "group": "2_account@1"
+        },
+        {
+          "command": "werkplek.projectAccount",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet'",
+          "group": "2_account@2"
+        },
+        {
+          "command": "werkplek.projectBackup",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet'",
+          "group": "2_account@3"
+        },
+        {
+          "command": "werkplek.sessionAccount",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'session' && kind == 'claude'",
+          "group": "2_account@1"
+        },
+        {
+          "command": "werkplek.sleepSession",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'session' && kind != 'shell'",
+          "group": "8_sleep@1"
+        },
+        {
+          "command": "werkplek.wakeSession",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'session' && kind != 'shell'",
+          "group": "8_sleep@2"
+        },
+        {
+          "command": "werkplek.sleepSheet",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'sheet'",
+          "group": "8_sleep@1"
+        },
+        {
+          "command": "werkplek.groupToNewWindow",
+          "when": "webviewId == 'werkplek.board' && webviewSection == 'group' && win != '2'",
+          "group": "0_window@1"
         }
       ],
       "commandPalette": [
@@ -403,6 +504,18 @@
         {
           "command": "werkplek.pickTask",
           "when": "werkplek.todos"
+        },
+        {
+          "command": "werkplek.sessionAccount",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.sleepSession",
+          "when": "false"
+        },
+        {
+          "command": "werkplek.wakeSession",
+          "when": "false"
         }
       ]
     },
@@ -643,6 +756,12 @@
         "key": "ctrl+shift+e",
         "mac": "cmd+e",
         "when": "activeWebviewPanelId == 'werkplek.board' && !inQuickOpen"
+      },
+      {
+        "command": "werkplek.nextAccount",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a",
+        "when": "activeWebviewPanelId == 'werkplek.board'"
       }
     ]
   },

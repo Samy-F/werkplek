@@ -7,17 +7,27 @@ status="$1"
 case "$status" in running|waiting) ;; *) exit 0 ;; esac
 input=""
 [ -t 0 ] || input=$(cat 2>/dev/null || true)
-id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+# De eerste "session_id" is die van de sessie; verderop (in de invoer of uitkomst van een tool) kan er nog een staan.
+id=$(printf '%s' "$input" | grep -o '"session_id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 dir="$WERKPLEK_DATA_DIR/status"
 file="$dir/$WERKPLEK_KEY.json"
 mkdir -p "$dir" 2>/dev/null || exit 0
+# Een beurt die eindigde omdat het account op is (StopFailure met rate_limit of billing_error): de Werkplek
+# zet het gesprek dan voort met het reserve-account van het project.
+if [ "$status" = waiting ] && printf '%s' "$input" | grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"StopFailure"' \
+  && printf '%s' "$input" | grep -Eq '"error"[[:space:]]*:[[:space:]]*"(rate_limit|billing_error)"'; then
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$dir/$WERKPLEK_KEY.limit" 2>/dev/null
+fi
+# Hij gaat weer verder: een limiet van eerder geldt niet meer (anders zou een oude markering hem later alsnog verplaatsen).
+[ "$status" = running ] && rm -f "$dir/$WERKPLEK_KEY.limit" 2>/dev/null
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 old_status=""; old_since=""; old_id=""; old_used=false
 if [ -f "$file" ]; then
-  old_status=$(sed -n 's/.*"status":"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1)
-  old_since=$(sed -n 's/.*"since":"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1)
-  old_id=$(sed -n 's/.*"agentId":"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1)
-  grep -q '"used":true' "$file" 2>/dev/null && old_used=true
+  # Met of zonder spatie na de dubbele punt: de extensie schrijft dit bestand zelf ook (ingesprongen).
+  old_status=$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1)
+  old_since=$(sed -n 's/.*"since"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1)
+  old_id=$(sed -n 's/.*"agentId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" 2>/dev/null | head -1)
+  grep -Eq '"used"[[:space:]]*:[[:space:]]*true' "$file" 2>/dev/null && old_used=true
 fi
 # "used": er is in DIT gesprek ooit een opdracht gestuurd; pas dan valt er iets te hervatten.
 # Een nieuw gesprek-id (na /clear) begint dus weer op niet gebruikt. De gebruikte gesprekken van deze sessie

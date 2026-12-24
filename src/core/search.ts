@@ -20,7 +20,7 @@ export interface OtherTask {
 /** A folder as the search shows and matches it: the home folder as "~". */
 export function shortFolder(cwd: string, home = os.homedir()): string {
   if (!cwd) return '';
-  return home && (cwd === home || cwd.startsWith(home + '/')) ? '~' + cwd.slice(home.length) : cwd;
+  return home && (cwd === home || cwd.startsWith(home + '/') || cwd.startsWith(home + '\\')) ? '~' + cwd.slice(home.length) : cwd;
 }
 
 /**

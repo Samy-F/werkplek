@@ -361,6 +361,32 @@ await test('a session that ended stays stopped through redraws and tab clicks el
   return page;
 });
 
+await test('switching account: the terminal waits during the switch and opens again by itself, no reload', async () => {
+  const page = await open();
+  const first = await lastAttach(page, 's6');
+  await clear(page);
+  await page.evaluate(() => window.postMessage({ type: 'hold', key: 's6', text: 'Wisselt naar Werk…' }, '*'));
+  await page.waitForTimeout(100);
+  assert.deepEqual(await posted(page, 'detach'), [{ type: 'detach', viewId: first.viewId }]);
+  assert.match(await page.$eval('.col[data-group="g_groter"] .term', t => t.textContent), /Wisselt naar Werk/);
+  // A redraw or a click on the column while it waits starts nothing.
+  const s = clone(base); s.sheets[0].rows[0].title = 'andere naam';
+  await page.evaluate(x => window.postMessage(x, '*'), s);
+  await page.click('.col[data-group="g_groter"] .term');
+  await page.waitForTimeout(150);
+  assert.deepEqual((await posted(page, 'attach')).filter(m => m.key === 's6'), []);
+  await page.evaluate(() => window.postMessage({ type: 'release', key: 's6' }, '*'));
+  await page.waitForTimeout(150);
+  const again = (await posted(page, 'attach')).filter(m => m.key === 's6');
+  assert.equal(again.length, 1);
+  assert.notEqual(again[0].viewId, first.viewId);
+  // Data for the new view is drawn; the old view's id is dead.
+  await page.evaluate(id => window.postMessage({ type: 'data', viewId: id, data: 'NIEUW-ACCOUNT' }, '*'), again[0].viewId);
+  await page.waitForTimeout(100);
+  assert.match(await page.$eval('.col[data-group="g_groter"] .term', t => t.textContent), /NIEUW-ACCOUNT/);
+  return page;
+});
+
 await test('a session that could not start says why and starts again only on a click', async () => {
   const page = await open();
   const a = await lastAttach(page, 's3');
@@ -413,6 +439,25 @@ await test('asking for a session on another sheet attaches that session, not the
   const keys = (await posted(page, 'attach')).map(m => m.key);
   assert.ok(keys.includes('s9'));
   assert.ok(!keys.includes('s7'), 'the old front tab s7 was attached first: ' + keys.join(','));
+  return page;
+});
+
+await test('a sleeping session shows a moon in its tab and in the side bar, and a session that falls asleep turns into one in place', async () => {
+  const s = clone(base);
+  s.sheets[0].rows[0].sessions[1].status = 'sleeping';
+  const page = await open(s);
+  assert.ok(await page.$('.stab[data-key="s2"] .ic.sleep'), 'no moon in the tab');
+  assert.match(await page.$eval('.stab[data-key="s2"]', n => n.getAttribute('aria-label')), /slaapt/);
+  assert.ok(await page.$('.side [data-s="s2"].ic.sleep, .side .ic.sleep[data-s="s2"]'), 'no moon in the side bar');
+  const moon = await page.$eval('.stab[data-key="s2"] .ic', n => getComputedStyle(n, '::before').boxShadow);
+  assert.ok(moon && moon !== 'none', 'the moon has no shape');
+  // s3 falls asleep: only its status changes, the page patches its sign without a redraw.
+  const next = clone(s);
+  next.sheets[0].rows[1].sessions[0].status = 'sleeping';
+  await page.evaluate(x => window.postMessage(x, '*'), next);
+  await page.waitForTimeout(300);
+  assert.ok(await page.$('.stab[data-key="s3"] .ic.sleep'), 's3 did not turn into a moon');
+  await page.screenshot({ path: path.join(shots, 'slapen.png'), clip: { x: 0, y: 0, width: 720, height: 220 } });
   return page;
 });
 
@@ -579,6 +624,21 @@ await test('the side bar has two tabs on top: the work and the todos of today, w
   timing.timers[0].startedAt = now - 252000;
   await send(timing);
   assert.match(await page.textContent(todo('t3') + ' .clock'), /^\+3:(1[7-9]|2\d)$/);
+  // Loose timers (for no todo): above the todos, with their own controls; started from the buttons under the field.
+  await clear(page);
+  await page.click('.loosestart button[aria-label^="Losse timer van 25"]');
+  await page.click('.loosestart button[aria-label^="Losse stopwatch"]');
+  assert.deepEqual(await posted(page, 'looseTimer'), [{ type: 'looseTimer', action: 'start', minutes: 25 }, { type: 'looseTimer', action: 'start' }]);
+  timing.timers.push({ id: 'los-1', taskIds: [], minutes: 15, startedAt: now - 60000, pausedAt: null, pausedTotal: 0, extra: 0 });
+  await send(timing);
+  assert.match(await page.textContent('.rowwrap.loose[data-loose="los-1"] .title'), /Losse timer van 15m/);
+  assert.match(await page.textContent('.rowwrap.loose[data-loose="los-1"] .clock'), /^1[34]:\d\d$/);
+  await page.click('.rowwrap.loose[data-loose="los-1"] button[aria-label^="Pauzeren"]');
+  await page.click('.rowwrap.loose[data-loose="los-1"] button[aria-label^="Stoppen"]');
+  assert.deepEqual((await posted(page, 'looseTimer')).slice(2), [{ type: 'looseTimer', action: 'pause', id: 'los-1' }, { type: 'looseTimer', action: 'stop', id: 'los-1' }]);
+  await page.screenshot({ path: path.join(shots, 'board-loose-timer.png'), clip: { x: 0, y: 0, width: 420, height: 360 } });
+  timing.timers.pop();
+  await send(timing);
 
   // A click on a todo goes to its work, or asks where to start it.
   await page.click(todo('t_zon') + ' .row');
@@ -878,7 +938,7 @@ const withOthers = () => {
   const s = clone(base);
   s.elsewhere = [{ id: 'g_ander', title: 'Noord flyer', colorHex: '#cf9a6b', sheet: 'Flyers', closedAt: null, sessions: [{ key: 'e1', name: 'Noord flyer v5', kind: 'claude', starter: 'Claude', folder: '~/Desktop/Zakelijk' }] }];
   s.closed = [
-    { id: 'g_dicht', title: 'Koffiehoek démo', colorHex: '#6fb3c2', sheet: null, closedAt: new Date(Date.now() - 86400000).toISOString(), sessions: [{ key: 'c1', name: 'Croissantkaart', kind: 'claude', starter: 'Claude 2', folder: '~/Desktop/Project/project-code' }] },
+    { id: 'g_dicht', title: 'Koffiehoek démo', colorHex: '#6fb3c2', sheet: null, closedAt: new Date(Date.now() - 86400000).toISOString(), sessions: [{ key: 'c1', name: 'Croissantkaart', kind: 'claude', starter: 'Claude 2', folder: '~/Desktop/Project/foodtrac-code' }] },
     { id: 'g_oud', title: 'Stempelkaart oud', colorHex: '#8f84d8', sheet: 'Stempelkaart', closedAt: '2026-11-20T10:00:00Z', sessions: [{ key: 'c2', name: 'Stempelkaart eerste versie', kind: 'codex', starter: 'Codex', folder: '~' }] },
   ];
   return s;
@@ -1055,6 +1115,26 @@ await test('the main window has a button for the second window; its sheets carry
   return page;
 });
 
+await test('the bar shows the project account and its reserve beside the second window; a click opens the account menu', async () => {
+  const state = clone(base);
+  state.account = { standard: 'Claude 2', backups: ['Werk', 'Claude 3'], out: { 'Claude 2': Date.now() + 3600_000 } };
+  const page = await open(state);
+  await clear(page);
+  assert.equal(await page.locator('.bar .act.account .accname').textContent(), '◉ Claude 2');
+  assert.equal(await page.locator('.bar .act.account .accbackup').textContent(), '↻ Werk, Claude 3');
+  assert.equal(await page.locator('.bar .act.account .accname.out').count(), 1, 'an account that is out is struck through');
+  assert.ok((await page.getAttribute('.bar .act.account', 'title')).includes('Claude 2 → Werk → Claude 3 → Claude 2'));
+  const order = await page.$$eval('.bar .acts > *', xs => xs.map(x => x.className));
+  assert.ok(order.indexOf('act account') < order.indexOf('act second'), order.join(' | '));
+  await page.screenshot({ path: path.join(shots, 'board-account.png'), clip: { x: 0, y: 0, width: 1280, height: 60 } });
+  await page.click('.bar .act.account');
+  assert.deepEqual(await posted(page, 'accountMenu'), [{ type: 'accountMenu' }]);
+  state.account = { standard: 'Claude 2', backups: [], out: {} };
+  const bare = await open(state);
+  assert.equal(await bare.locator('.bar .act.account .accbackup').count(), 0, 'no reserve: only the account');
+  return page;
+});
+
 await test('the second window shows only its own sheets, says which window it is, and has no button for a second window', async () => {
   const state = clone(base);
   state.win = '2'; state.secondOpen = true;
@@ -1122,6 +1202,95 @@ await test('without todos (Windows): only the work tab, no link buttons, no todo
   assert.equal(await page.locator('.tool.link').count(), 0);
   assert.equal(await page.locator('.todos, .newtodo').count(), 0);
   await page.screenshot({ path: path.join(shots, 'board-zonder-todos.png') });
+  return page;
+});
+
+await test('Cmd+T and Cmd+W are about what is on screen: the task of the sheet that was left is no longer meant, and its terminal lets go of the keyboard', async () => {
+  const page = await open();
+  await page.click('.col[data-group="g_groter"] .term');
+  await page.waitForTimeout(100);
+  await clear(page);
+  await page.click('.bar .tab >> text=Leads');
+  await page.waitForTimeout(900);
+  assert.ok((await posted(page, 'focusGroup')).some(m => m.id === null), 'the extension hears that no task is selected');
+  assert.ok((await posted(page, 'focusSession')).some(m => m.key === null), 'and that no session has the keyboard');
+  assert.equal(await page.evaluate(() => !!(document.activeElement && document.activeElement.closest('.sheet[data-sheet="w_kaart"]'))), false, 'the keyboard is still in a terminal out of view');
+  await clear(page);
+  await page.keyboard.press('Meta+t');
+  await page.keyboard.press('Meta+w');
+  await page.waitForTimeout(100);
+  assert.deepEqual(await posted(page, 'addSession'), [{ type: 'addSession', id: null, by: 'key' }]);
+  assert.deepEqual(await posted(page, 'closeSession'), [{ type: 'closeSession', key: null, by: 'key' }]);
+  return page;
+});
+
+await test('a task that came after the columns were dragged gets a fair share of the sheet, not a sliver', async () => {
+  const s = clone(base);
+  s.widths = { w_kaart: { g_preview: 0.5, g_zon: 0.5 } };
+  const page = await open(s);
+  const widths = await page.$$eval('.sheet[data-sheet="w_kaart"] .col', cs => cs.map(c => Math.round(c.getBoundingClientRect().width)));
+  assert.equal(widths.length, 3);
+  assert.ok(Math.abs(widths[2] - widths[0]) <= 2, `the new column is ${widths[2]} px beside ${widths[0]} px`);
+  return page;
+});
+
+await test('a task let go over its own column stays where it is', async () => {
+  const page = await open();
+  await clear(page);
+  const grip = await box(page, '.col[data-group="g_zon"] .grip');
+  const col = await box(page, '.col[data-group="g_zon"] .term');
+  await page.hover('.col[data-group="g_zon"] .colhead');
+  await dragTo(page, center(grip), center(col));
+  assert.deepEqual(await posted(page, 'moveGroup'), []);
+  return page;
+});
+
+await test('the page tells the extension which sheet it shows when that is another one than the extension thinks', async () => {
+  const s = clone(base);
+  s.activeSheet = 'w_verhuisd';        // the open sheet went to the other window
+  const page = await open(s);
+  assert.deepEqual(await posted(page, 'show'), [{ type: 'show', sheetId: 'w_kaart' }]);
+  return page;
+});
+
+await test('a click on the tab that is already in front gives its terminal the keyboard', async () => {
+  const page = await open();
+  await page.click('.col[data-group="g_groter"] .term');
+  await page.click('.col[data-group="g_zon"] .stab[data-key="s3"]');
+  await page.waitForTimeout(100);
+  await clear(page);
+  await page.keyboard.type('ok');
+  await page.waitForTimeout(100);
+  assert.equal((await posted(page, 'input')).filter(m => m.viewId.startsWith('main:g_zon:')).map(m => m.data).join(''), 'ok');
+  return page;
+});
+
+await test('a task that was being finished when the page went away is finished when the page is back', async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 860 }, deviceScaleFactor: 2, colorScheme: 'dark' });
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  page.__errors = [];
+  page.on('pageerror', e => page.__errors.push(e.message));
+  // What the page kept before it went: one finish whose ten seconds passed, one with time left.
+  await page.addInitScript(() => { window.__state = { finishing: [{ id: 'g_groter', at: Date.now() - 20000, type: 'finishNow' }, { id: 't3', at: Date.now() - 2000, type: 'tickTodo' }] }; });
+  await page.goto(harness);
+  await page.evaluate(s => window.postMessage(s, '*'), base);
+  await page.waitForFunction(() => document.querySelector('.side'));
+  await page.waitForTimeout(250);
+  assert.deepEqual(await posted(page, 'finishNow'), [{ type: 'finishNow', id: 'g_groter' }]);
+  assert.deepEqual(await posted(page, 'tickTodo'), [], 'the other one still has its time to undo');
+  assert.deepEqual(await page.evaluate(() => window.__state.finishing.map(f => f.id)), ['t3']);
+  return page;
+});
+
+await test('with the bar on top off, the floating side bar button does not cover the first column head', async () => {
+  const s = clone(base);
+  s.barOn = false;
+  const page = await open(s);
+  const button = await box(page, '.sidetoggle.float');
+  const gripBox = await box(page, '.sheet[data-sheet="w_kaart"] .col .colhead .tabs');
+  assert.ok(gripBox.x >= button.x + button.width - 1, `the tabs start at ${gripBox.x}, the button ends at ${button.x + button.width}`);
+  await page.screenshot({ path: path.join(shots, 'board-nobar.png') });
   return page;
 });
 

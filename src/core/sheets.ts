@@ -19,6 +19,11 @@ export function groupsOn(store: Store, sheetId: string): Group[] {
   return store.groups().filter(g => !g.closed && g.sheetId === sheetId).sort(byPlace);
 }
 
+/** The place of a task that comes last on a sheet. Not the number of tasks: closed tasks leave gaps in the places. */
+export function lastPlace(store: Store, sheetId: string): number {
+  return groupsOn(store, sheetId).reduce((max, g) => Math.max(max, g.pos), -1) + 1;
+}
+
 /** A new sheet with this name, in the colour the fewest sheets use. */
 export function newSheet(store: Store, name: string, folder: string | null): Sheet { return makeSheet(store, name, sheetColor(store.sheets()), folder); }
 
@@ -57,11 +62,15 @@ export function ensureSheets(store: Store): boolean {
   return changed;
 }
 
-/** Where a new task goes: the sheet the window shows, or a new sheet named after the task (in that window). */
-export function homeSheet(store: Store, folder: string | null, name: string, win: Win = 'main'): Sheet {
+/**
+ * Where a new task goes: the sheet the window shows, or a new sheet named after the task (in that window).
+ * `secondOpen`: the second window is open. While it is closed its sheets stand in the main window (see sheetsFor).
+ */
+export function homeSheet(store: Store, folder: string | null, name: string, win: Win = 'main', secondOpen = true): Sheet {
   const active = store.activeSheet(folder, win);
   const open = active ? store.sheet(active) : null;
-  if (open) return open;
+  // The sheet this window showed may stand in the other window by now: a task made here must not land there, out of sight.
+  if (open && (open.win === '2' && secondOpen ? '2' : 'main') === win) return open;
   const made = makeSheet(store, name, sheetColor(store.sheets()), folder);
   if (win === '2') setWin(store, made.id, '2');
   return store.sheet(made.id) ?? made;
@@ -165,8 +174,16 @@ export function splitSheet(store: Store, id: string): boolean {
 export function pruneSheets(store: Store, now: Date = new Date(), keep: Set<string> = new Set()): string[] {
   const used = new Set(store.groups().filter(g => !g.closed).map(g => g.sheetId));
   const gone: string[] = [];
-  for (const s of store.sheets()) {
-    if (used.has(s.id) || keep.has(s.id) || store.activeSheet(s.folder) === s.id || store.activeSheet(s.folder, '2') === s.id) continue;
+  const sheets = store.sheets();
+  // In view: the open sheet of each window, and the sheets that share its screen (an empty one beside it is on screen too).
+  const inView = new Set<string>();
+  for (const s of sheets) {
+    if (store.activeSheet(s.folder) !== s.id && store.activeSheet(s.folder, '2') !== s.id) continue;
+    for (const x of screenOf(store, s.id)) inView.add(x.id);
+    inView.add(s.id);
+  }
+  for (const s of sheets) {
+    if (used.has(s.id) || keep.has(s.id) || inView.has(s.id)) continue;
     const age = now.getTime() - new Date(s.createdAt).getTime();
     if (Number.isFinite(age) && age < FRESH_MS) continue;
     store.removeSheet(s.id);
@@ -187,6 +204,11 @@ export function sheetsFor<T extends { win?: '2' }>(sheets: T[], win: Win, second
 /** Puts a sheet in a window, together with the sheets it shares a screen with. False when it is not there. */
 export function setWin(store: Store, sheetId: string, win: Win): boolean {
   if (!store.sheet(sheetId)) return false;
-  for (const s of screenOf(store, sheetId)) store.updateSheet(s.id, x => { if (win === '2') x.win = '2'; else delete x.win; });
+  for (const s of screenOf(store, sheetId)) {
+    const from: Win = s.win === '2' ? '2' : 'main';
+    store.updateSheet(s.id, x => { if (win === '2') x.win = '2'; else delete x.win; });
+    // The window it left no longer shows it: what is made there next must not follow it to the other window.
+    if (from !== win && store.activeSheet(s.folder, from) === s.id) store.setActiveSheet(s.folder, null, from);
+  }
   return true;
 }

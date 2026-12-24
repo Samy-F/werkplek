@@ -50,3 +50,17 @@ test('a request is one whole file; while it is there Vandaag did not take it, an
   assert.equal(v.withdraw(file), true);
   assert.equal(v.withdraw(file), false);      // taken (here: already gone)
 });
+
+test('a loose timer (no todo) is started with minutes or as a stopwatch, and pointed at by its own id; a loose timer reads with no todos', () => {
+  const dir = tmp();
+  const v = new Vandaag(dir);
+  const read = (f: string): Record<string, unknown> => JSON.parse(fs.readFileSync(f, 'utf8'));
+  const timer = read(v.ask('startFree', undefined, { minutes: 25 }));
+  assert.equal(timer.action, 'startFree');
+  assert.equal(timer.minutes, 25);
+  assert.equal('taskId' in timer, false);
+  assert.equal('minutes' in read(v.ask('startFree')), false);
+  assert.equal(read(v.ask('stop', undefined, { sessionId: 'los-1' })).sessionId, 'los-1');
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ sessions: [{ id: 'los-1', tasks: [], mode: { stopwatch: {} }, startedAt: 788_000_000 }] }));
+  assert.deepEqual(v.timers().map(t => [t.id, t.taskIds, t.minutes]), [['los-1', [], null]]);
+});

@@ -140,3 +140,55 @@ test('started() says whether a session survived its first moment', async () => {
   await tmux.start('s_leeft', tmp, 'sleep 600', {});
   assert.equal(await tmux.survives('s_leeft', 600), true);
 });
+
+test('respawn puts another program in a session: the old one ends, the session stays', async () => {
+  const out = path.join(tmp, 'respawn.txt');
+  await tmux.start('s_resp', tmp, 'sleep 600', {});
+  const before = (await tmux.panePids()).get('s_resp');
+  assert.ok(before && before > 0);
+  await tmux.respawn('s_resp', tmp, ['/bin/sh', '-c', `echo "[$WERKPLEK_KEY]" > '${out}'; sleep 600`], { WERKPLEK_KEY: 's_resp' });
+  assert.ok(await until(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').includes(']')));
+  assert.equal(fs.readFileSync(out, 'utf8').trim(), '[s_resp]');
+  assert.ok((await tmux.alive()).has('s_resp'));
+  const after = (await tmux.panePids()).get('s_resp');
+  assert.notEqual(after, before);
+  assert.ok(await until(() => { try { process.kill(before!, 0); return false; } catch { return true; } }), 'the old program still runs');
+});
+
+test('respawn of a session that is gone fails, and of a folder that is gone is refused', async () => {
+  await assert.rejects(tmux.respawn('s_bestaat_niet', tmp, ['/bin/sh', '-c', 'sleep 1'], {}));
+  await assert.rejects(tmux.respawn('s_resp', path.join(tmp, 'weg'), ['/bin/sh', '-c', 'sleep 1'], {}), /Map bestaat niet meer/);
+});
+
+/** The real sleeper (resources/sleep.sh): it holds the place and, on Enter, runs its command with the message. */
+test('a sleeping session wakes on Enter and goes on with what was typed as its first message', async () => {
+  const sleeper = path.resolve(__dirname, '../../../resources/sleep.sh');
+  const status = path.join(tmp, 'status');
+  fs.mkdirSync(status, { recursive: true });
+  const wake = path.join(tmp, 'wake.sh');
+  const got = path.join(tmp, 'woke-with.txt');
+  fs.writeFileSync(wake, `#!/bin/sh\nprintf '%s' "$1" > '${got}'\nsleep 600\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(status, 's_slaap.sleep'), `'${wake}'`);
+  await tmux.startArgv('s_slaap', tmp, ['/bin/zsh', '-f', sleeper, status, 's_slaap'], {});
+  assert.ok(await until(() => raw('capture-pane', '-p', '-t', '=s_slaap:').includes('Slaapt sinds')), 'the sleeper does not say it sleeps');
+  raw('send-keys', '-t', '=s_slaap:', '-l', '--', "-dit is 'een' $HOME bericht");
+  await tmux.enter('s_slaap');
+  assert.ok(await until(() => fs.existsSync(got) && fs.readFileSync(got, 'utf8').length > 0, 15000), 'the wake command did not run');
+  assert.equal(fs.readFileSync(got, 'utf8'), " -dit is 'een' $HOME bericht");
+  assert.ok(!fs.existsSync(path.join(status, 's_slaap.sleep')), 'the marker is still there');
+  assert.ok(fs.existsSync(path.join(status, 's_slaap.woke')), 'waking up left no trace');
+  assert.ok((await tmux.alive()).has('s_slaap'));
+});
+
+test('a sleeper survives Ctrl+C: the place is not thrown away by accident', async () => {
+  const sleeper = path.resolve(__dirname, '../../../resources/sleep.sh');
+  const status = path.join(tmp, 'status');
+  fs.mkdirSync(status, { recursive: true });
+  fs.writeFileSync(path.join(status, 's_cc.sleep'), 'sleep 600');
+  await tmux.startArgv('s_cc', tmp, ['/bin/zsh', '-f', sleeper, status, 's_cc'], {});
+  assert.ok(await until(() => raw('capture-pane', '-p', '-t', '=s_cc:').includes('Slaapt sinds')));
+  raw('send-keys', '-t', '=s_cc:', 'C-c');
+  await new Promise(r => setTimeout(r, 500));
+  assert.ok((await tmux.alive()).has('s_cc'));
+  assert.ok(fs.existsSync(path.join(status, 's_cc.sleep')), 'Ctrl+C woke it');
+});

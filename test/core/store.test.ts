@@ -213,3 +213,125 @@ test('a request is written where an older version of the extension does not look
   assert.equal(names.length, 1);
   assert.match(names[0], /^v2-[0-9a-f]{16}\.json$/);
 });
+
+test('a werkblad keeps its account; each project has its own default account', () => {
+  store.createSheet(sheet('w_acc', { account: 'Claude' }));
+  assert.equal(store.sheet('w_acc')?.account, 'Claude');
+  store.updateSheet('w_acc', s => { delete s.account; });
+  assert.equal(store.sheet('w_acc')?.account, undefined);
+  assert.equal(store.projectAccount('/p/project'), null);
+  store.setProjectAccount('/p/project', 'Claude');
+  store.setProjectAccount(null, 'Claude 2');
+  assert.equal(store.projectAccount('/p/project'), 'Claude');
+  assert.equal(store.projectAccount('/p/ander'), null);
+  assert.equal(store.projectAccount(null), 'Claude 2');
+  store.setProjectAccount('/p/project', null);
+  assert.equal(store.projectAccount('/p/project'), null);
+});
+
+test('a session sleeps while its marker is there; the marker holds the command that wakes it', () => {
+  assert.equal(store.asleep().size, 0);
+  assert.equal(store.markAsleep('s_1', "claude --resume abc 'x'", true), true);
+  assert.deepEqual([...store.asleep()], ['s_1']);
+  assert.equal(fs.readFileSync(store.sleepFile('s_1')!, 'utf8'), "claude --resume abc 'x'");
+  store.clearAsleep('s_1');
+  assert.equal(store.asleep().size, 0);
+});
+
+test('a session is put to sleep once: a second window that tries as well is told no', () => {
+  assert.equal(store.markAsleep('s_1', 'a', true), true);
+  assert.equal(store.markAsleep('s_1', 'b', true), false);
+  assert.equal(fs.readFileSync(store.sleepFile('s_1')!, 'utf8'), 'a');
+  assert.equal(store.markAsleep('s_1', 'c', false), true, 'starting asleep may overwrite');
+});
+
+test('a key that is no plain name never becomes a file', () => {
+  assert.equal(store.markAsleep('../s_1', 'x', true), false);
+  assert.equal(store.sleepFile('a/b'), null);
+  store.markTyped('../x');
+  assert.equal(store.typedAt('../x'), null);
+  assert.equal(store.wokeAt('../x'), null);
+});
+
+test('typing and waking up are kept as moments, in every window alike', () => {
+  assert.equal(store.typedAt('s_1'), null);
+  const before = Date.now() - 1000;
+  store.markTyped('s_1');
+  assert.ok((store.typedAt('s_1') ?? 0) >= before);
+  assert.equal(store.wokeAt('s_1'), null);
+  fs.writeFileSync(path.join(dir, 'status', 's_1.woke'), '');
+  assert.ok((store.wokeAt('s_1') ?? 0) >= before);
+});
+
+test('clearing a report also forgets that it slept', () => {
+  store.markAsleep('s_1', 'x', true);
+  fs.writeFileSync(path.join(dir, 'status', 's_1.woke'), '');
+  store.clearReport('s_1');
+  assert.equal(store.asleep().size, 0);
+  assert.equal(store.wokeAt('s_1'), null);
+});
+
+test('a project keeps its account and its reserves apart: setting one leaves the other', () => {
+  store.setProjectBackups('/p/werk', ['Werk', 'Claude 3']);
+  store.setProjectAccount('/p/werk', 'Claude 2');
+  assert.deepEqual(store.projectBackups('/p/werk'), ['Werk', 'Claude 3']);
+  assert.equal(store.projectAccount('/p/werk'), 'Claude 2');
+  store.setProjectBackups('/p/werk', []);
+  assert.deepEqual(store.projectBackups('/p/werk'), []);
+  assert.equal(store.projectAccount('/p/werk'), 'Claude 2');
+  assert.deepEqual(store.projectBackups('/p/ander'), []);
+});
+
+test('an older file with one reserve still counts', () => {
+  fs.mkdirSync(path.join(dir, 'layout'), { recursive: true });
+  store.setProjectAccount('/p/oud', null);
+  const file = fs.readdirSync(path.join(dir, 'layout')).map(f => path.join(dir, 'layout', f)).find(f => JSON.parse(fs.readFileSync(f, 'utf8')).folder === '/p/oud')!;
+  fs.writeFileSync(file, JSON.stringify({ folder: '/p/oud', account: null, backup: 'Werk' }));
+  assert.deepEqual(store.projectBackups('/p/oud'), ['Werk']);
+});
+
+test('an account that is out stays out until its reset time, then is free again', () => {
+  const now = Date.now();
+  store.markAccountOut('Claude 2', now + 60_000);
+  store.markAccountOut('Werk', now + 120_000);
+  assert.deepEqual(store.accountsOut(now), { 'Claude 2': now + 60_000, Werk: now + 120_000 });
+  assert.deepEqual(store.accountsOut(now + 90_000), { Werk: now + 120_000 });
+});
+
+test('a limit mark is taken on by one window only, and goes when the switch is done', () => {
+  fs.mkdirSync(path.join(dir, 'status'), { recursive: true });
+  assert.equal(store.anyLimit(), false);
+  fs.writeFileSync(path.join(dir, 'status', 's_a.limit'), 'x');
+  assert.equal(store.anyLimit(), true);
+  assert.equal(store.limitMarked('s_a'), true);
+  assert.equal(store.claimLimit('s_a'), true);
+  assert.equal(store.claimLimit('s_a'), false, 'a second window leaves it');
+  store.releaseLimit('s_a');
+  assert.equal(store.limitMarked('s_a'), false);
+  assert.equal(store.claimLimit('s_a'), true, 'free again');
+});
+
+test('a limit mark has a time; marks nobody took up go after a day; a chat that waits for an account is known to every window', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'werkplek-marks-'));
+  try {
+    const store = new Store(dir);
+    assert.equal(store.limitMarkedAt('s_a'), null);
+    const mark = path.join(dir, 'status', 's_a.limit');
+    fs.writeFileSync(mark, '');
+    const at = store.limitMarkedAt('s_a');
+    assert.ok(at !== null && Math.abs(at - Date.now()) < 5000);
+    store.dropOldLimitMarks();
+    assert.ok(fs.existsSync(mark), 'a fresh mark stays');
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    fs.utimesSync(mark, old, old);
+    store.dropOldLimitMarks();
+    assert.ok(!fs.existsSync(mark), 'a mark of two days ago goes');
+    store.setWaitingForAccount('s_b', true);
+    assert.deepEqual([...new Store(dir).waitingForAccount()], ['s_b'], 'another window reads it from disk');
+    store.setWaitingForAccount('s_b', false);
+    assert.equal(store.waitingForAccount().size, 0);
+    store.setWaitingForAccount('s_c', true);
+    store.clearReport('s_c');
+    assert.equal(store.waitingForAccount().size, 0, 'a session that is closed takes its marks along');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

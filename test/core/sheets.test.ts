@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Store } from '../../src/core/store';
-import { ensureSheets, groupsOn, homeSheet, joinSheet, moveGroup, pruneSheets, screenOf, setWin, sheetColor, sheetsFor, splitSheet } from '../../src/core/sheets';
+import { ensureSheets, groupsOn, homeSheet, joinSheet, lastPlace, moveGroup, pruneSheets, screenOf, setWin, sheetColor, sheetsFor, splitSheet } from '../../src/core/sheets';
 import { toSheet } from '../../src/core/model';
 import { PALETTE } from '../../src/core/model';
 import type { Group, Session, Sheet } from '../../src/core/model';
@@ -261,4 +261,36 @@ test('the empty sheet in view in the second window is not cleaned up', () => {
   assert.deepEqual(pruneSheets(store, new Date('2026-12-01T00:00:00Z')), []);
   assert.equal(store.activeSheet(null), null, 'the main window has its own sheet in view');
   assert.equal(store.activeSheet(null, '2'), 'w_a');
+});
+
+test('a task that comes last gets a place past the highest one, also after tasks before it were closed', () => {
+  store.createSheet(sheet('w_1'));
+  for (const [id, pos, closed] of [['g_1', 0, true], ['g_2', 1, true], ['g_3', 2, false], ['g_4', 3, false]] as const) store.createGroup(group(id, { sheetId: 'w_1', pos, closed }));
+  assert.equal(lastPlace(store, 'w_1'), 4);
+  assert.equal(lastPlace(store, 'w_leeg'), 0);
+});
+
+test('an empty sheet that shares the screen with the open sheet is on screen too: it is not cleaned up', () => {
+  store.createSheet(sheet('w_a', { createdAt: OLD }));
+  store.createSheet(sheet('w_b', { createdAt: OLD, pos: 1 }));
+  store.createGroup(group('g_a', { sheetId: 'w_a' }));
+  assert.ok(joinSheet(store, 'w_b', 'w_a', 'right'));
+  store.setActiveSheet(null, 'w_a');
+  assert.deepEqual(pruneSheets(store, LATER), []);
+  assert.ok(store.sheet('w_b'));
+});
+
+test('a sheet that went to the other window is no longer the sheet its old window makes tasks on', () => {
+  store.createSheet(sheet('w_s', { createdAt: OLD }));
+  store.setActiveSheet(null, 'w_s');
+  assert.ok(setWin(store, 'w_s', '2'));
+  assert.equal(store.activeSheet(null), null, 'the main window let go of it');
+  const made = homeSheet(store, null, 'Nieuwe taak');
+  assert.notEqual(made.id, 'w_s');
+  assert.equal(made.win, undefined, 'a task made in the main window stays in the main window');
+  // Also when the old window still names it (an older window of the extension wrote that).
+  store.setActiveSheet(null, 'w_s');
+  assert.notEqual(homeSheet(store, null, 'Nog een').id, 'w_s');
+  // With the second window closed its sheets stand in the main window: the one in view takes the new task.
+  assert.equal(homeSheet(store, null, 'Tweede venster dicht', 'main', false).id, 'w_s');
 });
