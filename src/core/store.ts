@@ -28,6 +28,19 @@ const STALE_LOCK_MS = 5000;
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 const sleepSync = (ms: number): void => { Atomics.wait(sleepCell, 0, 0, ms); };
 
+/** Windows only: the answers of a folder that another process holds or is removing right now. */
+const lockBusy = (code: string | undefined): boolean => process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY');
+
+/** Gives a lock back. On Windows a look by another process can hold it for a moment: try again, or the others wait for it to go stale. */
+function dropLock(lock: string): void {
+  for (let i = 0; i < 40; i++) {
+    try { fs.rmdirSync(lock); return; } catch (e) {
+      if (!lockBusy((e as NodeJS.ErrnoException).code)) return;   // already gone
+      sleepSync(3);
+    }
+  }
+}
+
 function readJson(file: string): unknown {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
 }
@@ -107,7 +120,10 @@ export class Store {
     const started = Date.now();
     for (;;) {
       try { fs.mkdirSync(lock); break; } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        const code = (e as NodeJS.ErrnoException).code;
+        // Windows: a lock that another process is removing this very moment answers "not permitted", not "exists".
+        if (lockBusy(code) && Date.now() - started < 2 * STALE_LOCK_MS) { sleepSync(3); continue; }
+        if (code !== 'EEXIST') throw e;
         let age = 0;
         try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
         if (age > STALE_LOCK_MS || Date.now() - started > 2 * STALE_LOCK_MS) { try { fs.rmdirSync(lock); } catch { /* another one took it */ } continue; }
@@ -122,7 +138,7 @@ export class Store {
       this.remember(g);
       return g;
     } finally {
-      try { fs.rmdirSync(lock); } catch { /* already gone */ }
+      dropLock(lock);
     }
   }
 

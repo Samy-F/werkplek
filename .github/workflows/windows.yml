@@ -20,6 +20,9 @@ jobs:
       - run: npx tsc -p .
       - name: Regels en gegevens (zonder tmux)
         run: node tools/test-win.mjs
+      - name: Meerdere vensters tegelijk aan dezelfde taak (20 keer)
+        shell: pwsh
+        run: for ($i = 0; $i -lt 20; $i++) { $o = node --test out/test/core/store.test.js 2>&1; if ($LASTEXITCODE) { $o; exit 1 } }
       - name: Sessiehost met echte terminals
         run: node tools/run-in-editor.mjs test/pty/ptyhost.real.cjs
       - name: De host overleeft wie hem startte

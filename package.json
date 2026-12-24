@@ -3,7 +3,7 @@
   "displayName": "Werkplek",
   "description": "Sessies van Claude Code en terminals op werkbladen",
   "publisher": "samyfarahat",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "engines": {
     "vscode": "^1.100.0"
