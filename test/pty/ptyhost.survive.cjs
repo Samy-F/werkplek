@@ -33,7 +33,7 @@ if (process.argv[2] === 'starter') {
       process.exitCode = 1;
     } finally {
       for (const k of await host.alive()) await host.stop(k);
-      setTimeout(() => { fs.rmSync(dir, { recursive: true, force: true }); process.exit(process.exitCode || 0); }, 300);
+      setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows: the host still holds its log; the temp folder stays */ } process.exit(process.exitCode || 0); }, 300);
     }
   })();
 }

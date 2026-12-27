@@ -72,6 +72,19 @@ await test('the side bar lists every sheet with its tasks, as rectangles with a 
   return page;
 });
 
+await test('a new session in a task does not take the name of the session beside it', async () => {
+  const s = clone(base);
+  const rows = s.sheets[0].rows;
+  // A task that is called after its first session, with a session that has no name of its own yet.
+  rows[0].sessions.push({ key: 's9', name: 'Nieuwe sessie', starter: 'Claude 2', status: 'waiting' });
+  // A task with two sessions without a name: the first carries the task's title, the second does not repeat it.
+  rows[1].sessions = [{ key: 's3', name: 'Nieuwe sessie', starter: 'Claude 2', status: 'waiting' }, { key: 's10', name: 'Nieuwe sessie', starter: 'Claude 2', status: 'waiting' }];
+  const page = await open(s);
+  const columns = await page.$$eval('.sheet[data-sheet="w_kaart"] .col', cs => cs.map(c => [...c.querySelectorAll('.stab .sname')].map(t => t.textContent)));
+  assert.deepEqual(columns.slice(0, 2), [['Stempelkaart-preview samenvoegen', 'QR-check', 'Nieuwe sessie'], ['Stempelkaart Bakkerij Zon', 'Nieuwe sessie']]);
+  return page;
+});
+
 await test('the open sheet shows its tasks side by side, the sessions of a task as tabs; only its terminals attach', async () => {
   const page = await open();
   const columns = await page.$$eval('.sheet[data-sheet="w_kaart"] .col', cs => cs.map(c => [...c.querySelectorAll('.stab .sname')].map(t => t.textContent)));

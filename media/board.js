@@ -87,7 +87,15 @@
     if (fromExt && row.sessions.some(s => s.key === fromExt)) return fromExt;
     return row.sessions[0] ? row.sessions[0].key : null;
   };
-  const tabName = (row, s) => (s.name === 'Nieuwe sessie' ? row.title : s.name);
+  /**
+   * What a tab shows: the session's own name. One without a name yet carries the title of its task, unless
+   * another session of that task already shows that title (the task is called after its first session).
+   */
+  const tabName = (row, s) => {
+    if (s.name !== 'Nieuwe sessie') return s.name;
+    const taken = row.sessions.some(o => o.key !== s.key && o.name === row.title) || row.sessions.find(o => o.name === 'Nieuwe sessie').key !== s.key;
+    return taken ? 'Nieuwe sessie' : row.title;
+  };
   /** The Claude account a session runs on, or '' (not Claude, or its name already says it). */
   const acctOf = (row, s) => (s.kind === 'claude' && s.starter && s.starter !== tabName(row, s) ? s.starter : '');
   /** A session's name with, super small below it, the account it runs on. */
@@ -320,10 +328,10 @@
       out.push({ where: 'here', key: s.key, groupId: row.id, name: tabName(row, s), task: row.title, sheet: sheet.name, folder: s.folder || '', agent: s.starter, status: s.status, colorHex: sheet.colorHex, order: order++ });
     }
     for (const t of state.elsewhere || []) for (const s of t.sessions) {
-      out.push({ where: 'elsewhere', key: s.key, groupId: t.id, name: s.name === 'Nieuwe sessie' ? t.title : s.name, task: t.title, sheet: t.sheet || '', folder: s.folder, agent: s.starter || s.kind, status: 'none', colorHex: t.colorHex, order: order++ });
+      out.push({ where: 'elsewhere', key: s.key, groupId: t.id, name: tabName(t, s), task: t.title, sheet: t.sheet || '', folder: s.folder, agent: s.starter || s.kind, status: 'none', colorHex: t.colorHex, order: order++ });
     }
     for (const t of state.closed || []) for (const s of t.sessions) {
-      out.push({ where: 'closed', key: s.key, groupId: t.id, name: s.name === 'Nieuwe sessie' ? t.title : s.name, task: t.title, sheet: t.sheet || '', folder: s.folder, agent: s.starter || s.kind, status: 'stopped', colorHex: t.colorHex, closedAt: t.closedAt, order: order++ });
+      out.push({ where: 'closed', key: s.key, groupId: t.id, name: tabName(t, s), task: t.title, sheet: t.sheet || '', folder: s.folder, agent: s.starter || s.kind, status: 'stopped', colorHex: t.colorHex, closedAt: t.closedAt, order: order++ });
     }
     return out;
   }

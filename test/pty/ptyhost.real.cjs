@@ -128,6 +128,6 @@ const until = async (what, ok, ms = WIN ? 30000 : 8000) => { const t0 = Date.now
   } finally {
     views.detachAll();
     for (const k of await host.alive()) await host.stop(k);
-    setTimeout(() => { fs.rmSync(dir, { recursive: true, force: true }); process.exit(process.exitCode || 0); }, 300);
+    setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows: the host still holds its log; the temp folder stays */ } process.exit(process.exitCode || 0); }, 300);
   }
 })();
